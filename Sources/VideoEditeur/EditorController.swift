@@ -14,6 +14,12 @@ final class EditorController: NSViewController, NSTableViewDataSource, NSTableVi
     var selectedClip: UUID?
     var selected: UUID?
     var current: Int64=0
+    /// Cover drawn over the preview like a player poster (see CoverArt.swift).
+    let coverPoster=CoverPosterView()
+    var coverPosterSource: Project?
+    var coverPosterToken: UUID?
+    /// Playhead time where a newly chosen cover is shown until the user plays or moves the playhead.
+    var coverPinnedAt: Int64?
     let history=UndoManager()
     let player=AVPlayer()
     var observer: Any?
@@ -154,8 +160,9 @@ final class EditorController: NSViewController, NSTableViewDataSource, NSTableVi
         let add=ActionButton(L("添加"),symbol:"plus",action:{[weak self] in self?.addLibraryItem()}); add.identifier=NSUserInterfaceItemIdentifier("add"); left.addSubview(add)
         let delete=ActionButton("",symbol:"trash",action:{[weak self] in self?.deleteSubtitle()}); delete.identifier=NSUserInterfaceItemIdentifier("delete"); left.addSubview(delete)
         center.drop={[weak self] in self?.loadVideo($0)}
-        preview.player=player; preview.allowsVideoFrameAnalysis=false; preview.controlsStyle = .none; preview.videoGravity = .resizeAspect; center.addSubview(preview); center.addSubview(overlay)
+        preview.player=player; preview.allowsVideoFrameAnalysis=false; preview.controlsStyle = .none; preview.videoGravity = .resizeAspect; center.addSubview(preview); center.addSubview(overlay); center.addSubview(coverPoster)
         let eraseButton=ActionButton(L("区域去字"),symbol:"eraser",action:{[weak self] in self?.beginRegionErase()}); eraseButton.setButtonType(.pushOnPushOff); eraseButton.identifier=NSUserInterfaceItemIdentifier("regionErase"); eraseButton.toolTip=L("框选原视频文字，松开鼠标后设置去字方式"); center.addSubview(eraseButton)
+        let coverButton=ActionButton(L("封面"),symbol:"photo",action:{[weak self] in self?.showCoverMenu()}); coverButton.identifier=NSUserInterfaceItemIdentifier("cover"); coverButton.setAccessibilityLabel(L("MP4 封面")); center.addSubview(coverButton)
         overlay.onEraseStarted={[weak self] point in self?.sampleEraseColor(at:point) }
         // Open the erase dialog as soon as the box is drawn; wait for mouseUp to finish before running the modal.
         overlay.onEraseSelected={[weak self] in
@@ -379,13 +386,14 @@ final class EditorController: NSViewController, NSTableViewDataSource, NSTableVi
         left.subviews.first{$0.identifier?.rawValue == "add"}?.frame=NSRect(x:12,y:47,width:90,height:30)
         left.subviews.first{$0.identifier?.rawValue == "delete"}?.frame=NSRect(x:110,y:47,width:34,height:30)
         let cw=center.bounds.width
-        preview.frame=NSRect(x:10,y:80,width:cw-20,height:max(100,paneH-90)); overlay.frame=preview.frame
+        preview.frame=NSRect(x:10,y:80,width:cw-20,height:max(100,paneH-90)); overlay.frame=preview.frame; coverPoster.frame=preview.frame
         emptyTitle.frame=NSRect(x:20,y:paneH/2+6,width:cw-40,height:35); emptyTitle.alignment = .center
         emptyHint.frame=NSRect(x:20,y:paneH/2-26,width:cw-40,height:24); emptyHint.alignment = .center
         playButton.frame=NSRect(x:14,y:10,width:38,height:30)
         playbackSpeedChoice.frame=NSRect(x:62,y:12,width:85,height:26)
         timeLabel.frame=NSRect(x:14,y:43,width:cw-28,height:15)
         center.subviews.first{$0.identifier?.rawValue == "regionErase"}?.frame=NSRect(x:cw-130,y:17,width:116,height:30)
+        coverButton?.frame=NSRect(x:cw-224,y:17,width:88,height:30)
         scrub.frame=NSRect(x:14,y:62,width:cw-28,height:14)
         inspectorScroll.frame=right.bounds.insetBy(dx:14,dy:16)
         inspectorScroll.tile()
@@ -572,7 +580,7 @@ final class EditorController: NSViewController, NSTableViewDataSource, NSTableVi
         else { selected=nil; setTableSelection([]); refreshInspector() }
         if showsMedia,let id=selectedMusic,let index=libraryEntries.firstIndex(where:{$0.musicID == id}) { setTableSelection(IndexSet(integer:index)) }
         (center.subviews.first{$0.identifier?.rawValue == "regionErase"} as? NSButton)?.isEnabled = !busy && !project.allClips.isEmpty
-        refreshRegionEraseButton()
+        refreshRegionEraseButton(); refreshCoverButton(); refreshCoverPoster()
         overlay.editingEnabled = !busy; timeline.editingEnabled = !busy
         overlay.project=project; overlay.selected=player.rate == 0 ? selected : nil; overlay.showsDividers=player.rate == 0; overlay.time=current; overlay.needsDisplay=true
         let chosen=textTrackChoice.selectedItem?.representedObject as? UUID
@@ -606,6 +614,7 @@ final class EditorController: NSViewController, NSTableViewDataSource, NSTableVi
             overlay.selected=previewSelection
             overlay.window?.invalidateCursorRects(for:overlay)
         }
+        refreshCoverPosterVisibility()
         scrub.doubleValue=Double(current); overlay.time=current; overlay.showsDividers=player.rate == 0; overlay.needsDisplay=true; timeline.current=current; timeline.needsDisplay=true
     }
     func refreshInspector() {
@@ -643,7 +652,7 @@ final class EditorController: NSViewController, NSTableViewDataSource, NSTableVi
         }
         do { try next.validate() } catch { showError(error); refreshInspector(); return }
         let old=project
-        if old.clips != next.clips || old.layers != next.layers || old.music != next.music || old.isVideoMuted != next.isVideoMuted || old.isVideoHidden != next.isVideoHidden {
+        if old.clips != next.clips || old.layers != next.layers || old.music != next.music || old.isVideoMuted != next.isVideoMuted || old.isVideoHidden != next.isVideoHidden || old.cover?.replacementImagePath != next.cover?.replacementImagePath {
             do { try installPreview(for:next) } catch { showError(error); return }
             retryDirectory=nil; UserDefaults.standard.removeObject(forKey:"pendingJob"); generateButton.title=L("生成字幕")
         }

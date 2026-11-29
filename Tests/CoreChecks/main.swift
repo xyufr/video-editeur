@@ -755,5 +755,33 @@ check("Locked rows reject cue, style and delete changes but allow lock toggles a
         && q.lockedRowChanged(in:q.removingSubtitleLanguage(.fr)) && !q.lockedRowChanged(in:hidden)
         && !q.lockedRowChanged(in:unlocked) && !q.lockedRowChanged(in:other) && !q.lockedRowChanged(in:q.removingSubtitleLanguage(.zh))
 }
+check("MP4 cover persists, stays optional for old projects and never points past a trimmed end") {
+    var p=Project(); p.duration=5000; p.cover=VideoCover(time:4800)
+    let restored=try JSONDecoder().decode(Project.self,from:JSONEncoder().encode(p))
+    var legacy=try JSONSerialization.jsonObject(with:JSONEncoder().encode(p)) as! [String:Any]; legacy.removeValue(forKey:"cover")
+    let old=try JSONDecoder().decode(Project.self,from:JSONSerialization.data(withJSONObject:legacy))
+    return restored.cover == VideoCover(time:4800) && old.cover == nil
+        && VideoCover(time:4800).frameTime(duration:3000) == 2999 && VideoCover(time:-5).frameTime(duration:3000) == 0
+        && VideoCover(imagePath:"").isEmpty && !VideoCover(imagePath:"/a.png").isEmpty
+}
+check("Only an image cover with the switch on replaces the picture; older covers keep the video") {
+    let on=VideoCover(imagePath:"/a.png",replacesPicture:true)
+    let legacy=try JSONDecoder().decode(VideoCover.self,from:Data(#"{"imagePath":"/a.png"}"#.utf8))
+    return on.replacementImagePath == "/a.png" && legacy.replacementImagePath == nil
+        && VideoCover(time:1000,replacesPicture:true).replacementImagePath == nil && VideoCover(imagePath:"",replacesPicture:true).replacementImagePath == nil
+}
+check("Export bitrate follows the sources between a floor and the former per-pixel ceiling") {
+    let still=ExportBitRate.target(width:1024,height:1024,hdr:false,sourceRate:400_000)
+    let busy=ExportBitRate.target(width:1920,height:1080,hdr:false,sourceRate:30_000_000)
+    let typical=ExportBitRate.target(width:1920,height:1080,hdr:false,sourceRate:5_000_000)
+    // Two 4 Mbps cells side by side from 0–5 s, a third clip later alone.
+    let peak=ExportBitRate.peakSourceRate([(0,5000,4_000_000),(0,5000,4_000_000),(5000,9000,3_000_000)])
+    return still == 800_000 && busy == 1920*1080*6 && typical == 7_500_000 && peak == 8_000_000
+        && ExportBitRate.target(width:1920,height:1080,hdr:false,sourceRate:0) == 1920*1080*6
+        && ExportBitRate.target(width:1920,height:1080,hdr:false,sourceRate:20_000_000,stillPicture:true) == 518_400
+        && ExportBitRate.target(width:1024,height:1024,hdr:false,sourceRate:0,stillPicture:true) == 300_000
+        && ExportBitRate.keyFrameInterval(stillPicture:true) == 30 && ExportBitRate.keyFrameInterval(stillPicture:false) == 5
+        && ExportBitRate.target(width:3840,height:2160,hdr:true,sourceRate:1_000_000) == Int(3840.0*2160*1.2)
+}
 print("\(passed) passed, \(failures) failed")
 exit(failures == 0 ? 0:1)

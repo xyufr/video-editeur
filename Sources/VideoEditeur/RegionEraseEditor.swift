@@ -36,6 +36,7 @@ extension EditorController {
         button.state=overlay.eraseMode ? .on : .off
         button.bezelColor=overlay.eraseMode ? accent : nil
         button.contentTintColor=overlay.eraseMode ? .black : nil
+        refreshCoverPosterVisibility()
     }
 
     @objc func beginRegionErase() {

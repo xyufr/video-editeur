@@ -427,6 +427,8 @@ final class TimelineView: NSView {
 
     var project=Project() { didSet { needsLayout=true } }; var current: Int64=0; var selected: UUID? { didSet { needsDisplay=true; window?.invalidateCursorRects(for:self) } }; var pointsPerSecond: CGFloat=65
     var clipThumbnails: [UUID:[NSImage?]]=[:]
+    /// Cover image shown on every video tile while it replaces the picture.
+    var pictureOverride: NSImage?
     var clipWaveforms: [UUID:[Float]]=[:]
     let videoHeight: CGFloat=76
     var selectedMusic: UUID?
@@ -668,7 +670,7 @@ final class TimelineView: NSView {
             NSGraphicsContext.saveGraphicsState()
             NSBezierPath(roundedRect:r.insetBy(dx:1,dy:0),xRadius:4,yRadius:4).addClip()
             NSColor(srgbRed:0.02,green:0.29,blue:0.31,alpha:1).setFill(); r.fill()
-            if let images=clipThumbnails[p.clip.id],!images.isEmpty {
+            if let images=pictureOverride.map({ [$0] }) ?? clipThumbnails[p.clip.id],!images.isEmpty {
                 NSGraphicsContext.saveGraphicsState(); NSBezierPath(rect:r).addClip()
                 let first=max(0,Int((dirtyRect.minX-r.minX)/90)),last=min(Int(r.width/90),Int((dirtyRect.maxX-r.minX)/90))
                 if first<=last { for i in first...last {

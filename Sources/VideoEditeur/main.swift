@@ -155,6 +155,104 @@ if CommandLine.arguments.contains("--check-local-library") {
     if CommandLine.arguments[1] == "--smoke-export-hidden" { p.hideVideoTrack=true; p.cues=[] }
     let app=NSApplication.shared; _=app
     do { try VideoExporter().run(project:p,destination:destination) { _ in }; print("EXPORT_OK \(destination.path)") } catch { fputs("\(error)\n",stderr); exit(1) }
+} else if CommandLine.arguments.count >= 5,CommandLine.arguments[1] == "--export-cover-picture" {
+    // --export-cover-picture video out.mp4 image: exports with the image replacing the whole picture; prints sizes.
+    _=NSApplication.shared
+    do {
+        let source=URL(fileURLWithPath:CommandLine.arguments[2]),destination=URL(fileURLWithPath:CommandLine.arguments[3])
+        var p=try Project().replacingClips([VideoClip(path:source.path,duration:try MediaProbe(source.path).duration)])
+        p.cues=[Cue(language:.fr,start:1000,end:4000,text:"Paris s'éveille dans le noir"),Cue(language:.zh,start:1000,end:4000,text:"巴黎在黑暗中苏醒")]
+        p.cover=VideoCover(imagePath:CommandLine.arguments[4],replacesPicture:true)
+        let start=Date(); try VideoExporter().run(project:p,destination:destination) { _ in }
+        let size=(try destination.resourceValues(forKeys:[.fileSizeKey]).fileSize) ?? 0
+        print(String(format:"COVER_PICTURE_EXPORT_OK %@ %.1f MB in %.1f s",destination.path,Double(size)/1e6,Date().timeIntervalSince(start))); exit(0)
+    } catch { fputs("\(error)\n",stderr); exit(1) }
+} else if CommandLine.arguments.count >= 5,CommandLine.arguments[1] == "--replace-cover" {
+    // --replace-cover in.mp4 out.mp4 image [--keep-video]: the image becomes the whole picture (audio copied
+    // unchanged) and the cover; with --keep-video the video samples are copied unchanged too.
+    do {
+        var p=Project(); p.cover=VideoCover(imagePath:CommandLine.arguments[4])
+        let source=URL(fileURLWithPath:CommandLine.arguments[2]),destination=URL(fileURLWithPath:CommandLine.arguments[3])
+        let jpeg=try CoverArt.jpeg(project:p)!
+        let start=Date()
+        let skipped=try CoverArt.replaceCover(source:source,destination:destination,jpeg:jpeg,picture:CommandLine.arguments.contains("--keep-video") ? nil : try CoverArt.fullImage(path:CommandLine.arguments[4]))
+        let elapsed=Date().timeIntervalSince(start)
+        let out=AVURLAsset(url:destination),inDuration=CMTimeGetSeconds(AVURLAsset(url:source).duration),outDuration=CMTimeGetSeconds(out.duration)
+        guard abs(inDuration-outDuration)<0.1,out.tracks(withMediaType:.video).count == 1 else { throw SubtitleError.invalid("Duration or video track changed: \(inDuration) → \(outDuration)") }
+        let items=AVMetadataItem.metadataItems(from:AVURLAsset(url:destination).metadata,filteredByIdentifier:.iTunesMetadataCoverArt)
+        guard items.first?.dataValue == jpeg else { throw SubtitleError.invalid("Cover missing in \(destination.path)") }
+        let first=CoverArt.coverCopyURL(for:source)
+        guard first.lastPathComponent == source.deletingPathExtension().lastPathComponent+"-cover.mp4" || first.lastPathComponent.hasSuffix(" 2.mp4") || first.lastPathComponent.contains("-cover ") else { throw SubtitleError.invalid("Unexpected cover copy name \(first.lastPathComponent)") }
+        if FileManager.default.fileExists(atPath:first.path) { throw SubtitleError.invalid("Cover copy name would overwrite \(first.path)") }
+        let size=(try destination.resourceValues(forKeys:[.fileSizeKey]).fileSize) ?? 0
+        print(String(format:"REPLACE_COVER_OK %@ %.1f MB %.1f s skipped %@ next %@",destination.path,Double(size)/1e6,elapsed,skipped.map(\.rawValue).description,first.lastPathComponent)); exit(0)
+    } catch { fputs("\(error)\n",stderr); exit(1) }
+} else if CommandLine.arguments.count >= 4,CommandLine.arguments[1] == "--smoke-cover" {
+    // --smoke-cover video out.mp4 [image]: exports with a mid-video frame (or the image) as cover and reads the covr atom back.
+    _=NSApplication.shared
+    do {
+        let source=URL(fileURLWithPath:CommandLine.arguments[2]),destination=URL(fileURLWithPath:CommandLine.arguments[3])
+        var p=try Project().replacingClips([VideoClip(path:source.path,duration:try MediaProbe(source.path).duration)])
+        p.cues=[Cue(language:.fr,start:0,end:p.duration,text:"Couverture")]
+        p.cover=CommandLine.arguments.count >= 5 ? VideoCover(imagePath:CommandLine.arguments[4]) : VideoCover(time:p.duration/2)
+        let expected=try CoverArt.jpeg(project:p)!
+        try VideoExporter().run(project:p,destination:destination) { _ in }
+        let items=AVMetadataItem.metadataItems(from:AVURLAsset(url:destination).metadata,filteredByIdentifier:.iTunesMetadataCoverArt)
+        guard let data=items.first?.dataValue,data == expected,NSImage(data:data) != nil else { throw SubtitleError.invalid("Cover art missing or different in \(destination.path)") }
+        print("COVER_EXPORT_OK \(destination.path) \(data.count) bytes")
+        // A project without cover writes no cover art.
+        p.cover=nil; let plain=destination.deletingPathExtension().appendingPathExtension("plain.mp4")
+        try VideoExporter().run(project:p,destination:plain) { _ in }
+        guard AVMetadataItem.metadataItems(from:AVURLAsset(url:plain).metadata,filteredByIdentifier:.iTunesMetadataCoverArt).isEmpty else { throw SubtitleError.invalid("Unexpected cover art") }
+        print("COVER_NONE_OK")
+        // The preview shows the cover like a player poster: at the start, and where a cover was just chosen.
+        let editor=EditorController(); _=editor.view
+        let window=NSWindow(contentRect:NSRect(x:0,y:0,width:1280,height:800),styleMask:[.titled],backing:.buffered,defer:false); window.contentViewController=editor
+        func settle(_ seconds: Double=1.5) { RunLoop.main.run(until:Date().addingTimeInterval(seconds)) }
+        p.cover=nil; editor.commit(p); settle()
+        guard editor.coverPoster.isHidden else { throw SubtitleError.invalid("Poster shown without cover") }
+        editor.seek(1500); editor.setCoverFromCurrentFrame(); settle()
+        guard !editor.coverPoster.isHidden,editor.coverPoster.image != nil else { throw SubtitleError.invalid("New frame cover not shown in preview") }
+        editor.seek(2500); guard editor.coverPoster.isHidden else { throw SubtitleError.invalid("Poster stays after moving the playhead") }
+        editor.seek(0); guard !editor.coverPoster.isHidden else { throw SubtitleError.invalid("Poster missing at the start") }
+        if CommandLine.arguments.count >= 5 {
+            var q=editor.project; q.cover=VideoCover(imagePath:CommandLine.arguments[4]); editor.commit(q); settle()
+            guard let image=editor.coverPoster.image,!editor.coverPoster.isHidden,image.size.height>image.size.width else { throw SubtitleError.invalid("Image cover not shown in preview") }
+            // Replace the whole picture: the preview item, timeline tiles and export all show the image mid-video.
+            editor.toggleCoverReplacesPicture(); settle()
+            guard editor.project.cover?.replacementImagePath == CommandLine.arguments[4],editor.timeline.pictureOverride != nil,let item=editor.player.currentItem else { throw SubtitleError.invalid("Replace-picture switch not applied") }
+            let previewFrames=AVAssetImageGenerator(asset:item.asset); previewFrames.videoComposition=item.videoComposition
+            previewFrames.requestedTimeToleranceBefore = .zero; previewFrames.requestedTimeToleranceAfter = .zero
+            func center(_ image: CGImage) -> (Int,Int,Int) {
+                let rep=NSBitmapImageRep(cgImage:image),c=rep.colorAt(x:image.width/2,y:image.height/3)!.usingColorSpace(.sRGB)!
+                return (Int(c.redComponent*255),Int(c.greenComponent*255),Int(c.blueComponent*255))
+            }
+            func isOrange(_ c: (Int,Int,Int)) -> Bool { c.0>200 && c.1>120 && c.1<200 && c.2<60 }
+            let mid=try previewFrames.copyCGImage(at:CMTime(value:p.duration*3/4,timescale:1000),actualTime:nil)
+            guard isOrange(center(mid)) else { throw SubtitleError.invalid("Preview frame mid-video is not the cover: \(center(mid))") }
+            let replaced=destination.deletingPathExtension().appendingPathExtension("replaced.mp4")
+            try VideoExporter().run(project:editor.project,destination:replaced) { _ in }
+            let exported=AVAssetImageGenerator(asset:AVURLAsset(url:replaced)); exported.requestedTimeToleranceBefore = .zero; exported.requestedTimeToleranceAfter = .zero
+            for ms in [Int64(100),p.duration/2,p.duration-200] {
+                let frame=try exported.copyCGImage(at:CMTime(value:ms,timescale:1000),actualTime:nil)
+                guard isOrange(center(frame)) else { throw SubtitleError.invalid("Exported frame at \(ms) ms is not the cover: \(center(frame))") }
+            }
+            guard AVURLAsset(url:replaced).tracks(withMediaType:.audio).count == 1 else { throw SubtitleError.invalid("Replaced export lost its audio") }
+            print("COVER_REPLACE_OK \(replaced.path)")
+            if let bitmap=editor.center.bitmapImageRepForCachingDisplay(in:editor.center.bounds) {
+                editor.center.cacheDisplay(in:editor.center.bounds,to:bitmap)
+                try? bitmap.representation(using:.png,properties:[:])?.write(to:destination.deletingPathExtension().appendingPathExtension("preview.png"))
+            }
+        }
+        if editor.project.cover?.replacementImagePath != nil {
+            editor.toggleCoverReplacesPicture(); settle()
+            guard editor.project.cover?.replacementImagePath == nil,editor.timeline.pictureOverride == nil else { throw SubtitleError.invalid("Replace-picture switch not turned off") }
+        }
+        editor.togglePlay(); guard editor.coverPoster.isHidden else { throw SubtitleError.invalid("Poster shown while playing") }
+        editor.togglePlay(); editor.clearCover(); settle(0.2)
+        guard editor.coverPoster.isHidden else { throw SubtitleError.invalid("Poster stays after clearing") }
+        print("COVER_PREVIEW_OK"); exit(0)
+    } catch { fputs("\(error)\n",stderr); exit(1) }
 } else if CommandLine.arguments.count >= 4,CommandLine.arguments[1] == "--smoke-generate" {
     let source=URL(fileURLWithPath:CommandLine.arguments[2]),directory=URL(fileURLWithPath:CommandLine.arguments[3])
     do {

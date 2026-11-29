@@ -74,24 +74,43 @@ final class VideoExporter {
     private var writer: AVAssetWriter?
     func cancel() { lock.lock(); cancelled=true; let r=reader; let w=writer; lock.unlock(); r?.cancelReading(); w?.cancelWriting() }
     private var isCancelled: Bool { lock.lock(); defer {lock.unlock()}; return cancelled }
+    /// Follows the sources' bitrate (see `ExportBitRate`) instead of a fixed rate per pixel.
+    static func videoBitRate(project: Project,size: CGSize,color: VideoColor) -> Int {
+        var rates: [String:Double]=[:]
+        func rate(_ path: String) -> Double {
+            if let known=rates[path] { return known }
+            let value=Double(AVURLAsset(url:URL(fileURLWithPath:path)).tracks(withMediaType:.video).first?.estimatedDataRate ?? 0)
+            rates[path]=value; return value
+        }
+        let spans=project.renderPlacements.map { (start:$0.start,end:project.visibleEnd(of:$0),rate:rate($0.clip.path)) }
+        return ExportBitRate.target(width:Int(size.width),height:Int(size.height),hdr:color != .sdr,sourceRate:ExportBitRate.peakSourceRate(spans),stillPicture:project.cover?.replacementImagePath != nil)
+    }
+    /// Keyframes at most every 5 s: VideoToolbox otherwise inserts one per second, and on grainy still
+    /// pictures those keyframes were most of the file (25.8 → 16.9 MB on a 2:16 still-image music video).
+    static func compression(bitRate: Int,color: VideoColor,stillPicture: Bool=false) -> [String:Any] {
+        [AVVideoAverageBitRateKey:bitRate,AVVideoMaxKeyFrameIntervalDurationKey:ExportBitRate.keyFrameInterval(stillPicture:stillPicture),
+         AVVideoProfileLevelKey:color == .sdr ? AVVideoProfileLevelH264HighAutoLevel : kVTProfileLevel_HEVC_Main10_AutoLevel as String]
+    }
     func run(project: Project, destination: URL, color: VideoColor = .sdr, progress: @escaping (Double)->Void) throws {
         try project.validate()
         guard !(project.allClips.map(\.path)+project.music.map(\.path)).contains(where:{URL(fileURLWithPath:$0).resolvingSymlinksInPath().standardizedFileURL == destination.resolvingSymlinksInPath().standardizedFileURL}) else { throw SubtitleError.invalid(L("不能覆盖源视频")) }
         let supported=try MediaProbe.formats(project).0
         guard supported.contains(color) else { throw SubtitleError.invalid(L("素材色彩格式不一致，无法保真导出所选 HDR 格式")) }
+        let cover=try CoverArt.jpeg(project:project)
         let edited=try EditedAsset(project:project,color:color,subtitles:true,applySpeed:true)
         let asset=edited.asset, composition=edited.video,size=edited.size
         let temporary=destination.deletingLastPathComponent().appendingPathComponent(".\(UUID().uuidString).mp4")
         defer { try? FileManager.default.removeItem(at:temporary) }
-        let reader=try AVAssetReader(asset:asset), writer=try AVAssetWriter(outputURL:temporary,fileType:.mp4)
+        let reader=try AVAssetReader(asset:asset), writer=try AVAssetWriter(outputURL:temporary,fileType:cover == nil ? .mp4 : .m4v)
         lock.lock(); self.reader=reader; self.writer=writer; lock.unlock()
         defer { lock.lock(); self.reader=nil; self.writer=nil; lock.unlock() }
         let output=AVAssetReaderVideoCompositionOutput(videoTracks:asset.tracks(withMediaType:.video),videoSettings:[kCVPixelBufferPixelFormatTypeKey as String:color == .sdr ? kCVPixelFormatType_32BGRA : kCVPixelFormatType_420YpCbCr10BiPlanarVideoRange]); output.videoComposition=composition
-        let settings: [String:Any]=[AVVideoCodecKey:color == .sdr ? AVVideoCodecType.h264 : AVVideoCodecType.hevc,AVVideoWidthKey:Int(size.width),AVVideoHeightKey:Int(size.height),AVVideoColorPropertiesKey:color.properties,AVVideoCompressionPropertiesKey:[AVVideoAverageBitRateKey:max(2_000_000,Int(size.width*size.height*(color == .sdr ? 6 : 12))),AVVideoProfileLevelKey:color == .sdr ? AVVideoProfileLevelH264HighAutoLevel : kVTProfileLevel_HEVC_Main10_AutoLevel as String]]
+        let settings: [String:Any]=[AVVideoCodecKey:color == .sdr ? AVVideoCodecType.h264 : AVVideoCodecType.hevc,AVVideoWidthKey:Int(size.width),AVVideoHeightKey:Int(size.height),AVVideoColorPropertiesKey:color.properties,AVVideoCompressionPropertiesKey:Self.compression(bitRate:Self.videoBitRate(project:project,size:size,color:color),color:color,stillPicture:project.cover?.replacementImagePath != nil)]
         guard writer.canApply(outputSettings:settings,forMediaType:.video) else { throw SubtitleError.invalid(L("此 Mac 不支持所选视频编码格式，请选择 SDR 或更换设备")) }
         let input=AVAssetWriterInput(mediaType:.video,outputSettings:settings)
         guard reader.canAdd(output),writer.canAdd(input) else { throw SubtitleError.invalid(L("视频编码设置不受支持")) }
         reader.add(output); writer.add(input)
+        if let cover { writer.metadata=[CoverArt.metadata(cover)] }
         var audioOutput: AVAssetReaderAudioMixOutput?, audioInput: AVAssetWriterInput?
         if !asset.tracks(withMediaType:.audio).isEmpty {
             let ao=AVAssetReaderAudioMixOutput(audioTracks:asset.tracks(withMediaType:.audio),audioSettings:[AVFormatIDKey:kAudioFormatLinearPCM,AVSampleRateKey:48000,AVNumberOfChannelsKey:2]); ao.audioMix=edited.audio
@@ -130,6 +149,7 @@ final class VideoExporter {
         if let error=pipelineError ?? reader.error ?? writer.error { writer.cancelWriting(); throw error }
         let done=DispatchSemaphore(value:0); writer.finishWriting { done.signal() }; done.wait()
         guard !isCancelled,writer.status == .completed else { throw writer.error ?? SubtitleError.invalid(L("导出已取消或未完成")) }
+        if cover != nil { try CoverArt.markAsMP4(temporary) }
         if FileManager.default.fileExists(atPath:destination.path) { _ = try FileManager.default.replaceItemAt(destination,withItemAt:temporary) }
         else { try FileManager.default.moveItem(at:temporary,to:destination) }
         progress(1)

@@ -75,3 +75,6 @@ open dist/VideoEditeur.app
 - 字幕生成源语言支持 fr/en，目标支持 zh/en/fr，默认 fr→zh；同语言仅转写。generationLanguages、英语样式及显示状态使用可选字段兼容旧工程。任务缓存按 languages.json 校验，不跨语言复用；多语言 skill 源码位于 Assets/Skills/video-generate-multilingual-subtitles，打包至 Resources/SubtitleSkill。
 
 - 时间轴表头：字幕语言行与文字轨道有锁/眼睛（`TextTrack` 可选 `locked`/`hidden`，工程可选 `lockedSubtitleLanguages`，旧工程为未锁定、可见）。锁定行在视频片段未变化时拒绝修改字幕、样式、添加和删除，视频剪辑仍重映射时间；语言眼睛即 `showFrench`/`showChinese`/`showEnglish`，预览不再有语言分段开关。隐藏文字轨道不进入 `active(at:)`。“删除轨道” 按选中片段所在行删除，主视频轨道不删除。
+
+- MP4 封面：工程可选 `cover`（时间轴帧或本地图片，图片优先），导出时以 iTunes `covr` 写入；AVAssetWriter 需 M4V 类型才写该元数据，写完将主品牌改为 `mp42`。帧封面与导出共用 `EditedAsset` 渲染（含字幕）。 可选 `replacesPicture` 仅对图片封面生效：合成器以适配加黑边绘制图片代替全部视频轨道，再叠加字幕，声音不变。
+- 导出码率由 `ExportBitRate` 决定：跟随源视频码率（×1.5，分屏叠加），介于每像素下限与原固定码率上限之间，不要恢复与内容无关的固定码率。 导出关键帧间隔上限 5 s。“换封面照片” 将图片编码为整段静态画面、音频直通复制（`CoverArt.replaceCover`），不覆盖源文件。 替换整段画面时用静态画面码率与 30 s 关键帧；内嵌封面最长边 1280。

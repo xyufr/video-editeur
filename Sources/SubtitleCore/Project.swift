@@ -87,6 +87,8 @@ public struct Project: Codable, Equatable {
     public var canvasAspect: CanvasAspect?
     /// Width / height for `CanvasAspect.fitVideos`.
     public var canvasRatio: Double?
+    /// MP4 cover art; nil in older projects exports without cover art.
+    public var cover: VideoCover?
     public var textTracks: [TextTrack]?
     public var tracks: [TextTrack] { textTracks ?? [] }
     public var version = 1

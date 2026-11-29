@@ -65,6 +65,8 @@ final class EditInstruction: NSObject, AVVideoCompositionInstructionProtocol {
     let color: VideoColor
     let subtitles: Bool
     let speed: Double
+    /// Cover image drawn instead of the video layers (`VideoCover.replacesPicture`).
+    var replacement: CIImage?
     init(start: Int64,end: Int64,layers: [RenderLayer],project: Project,color: VideoColor,subtitles: Bool,speed: Double=1) {
         timeRange=CMTimeRange(start:CMTimeMultiplyByFloat64(CMTime(value:start,timescale:1000),multiplier:1/speed),end:CMTimeMultiplyByFloat64(CMTime(value:end,timescale:1000),multiplier:1/speed))
         self.speed=speed; self.layers=layers; self.project=project; self.color=color; self.subtitles=subtitles
@@ -153,8 +155,14 @@ struct EditedAsset {
         video.renderSize=size; video.frameDuration=frameDuration
         video.colorPrimaries=color.primaries; video.colorTransferFunction=color.transfer; video.colorYCbCrMatrix=color.matrix
         let boundaries=Set(places.flatMap{[$0.start,$0.end,project.visibleEnd(of:$0)]}+[0,project.duration]).sorted()
+        var replacement: CIImage?
+        if let path=project.cover?.replacementImagePath {
+            guard let image=CIImage(contentsOf:URL(fileURLWithPath:path),options:[.applyOrientationProperty:true]) else { throw SubtitleError.invalid(L("无法读取封面图片：{0}",[path])) }
+            replacement=image.transformed(by:CGAffineTransform(translationX:-image.extent.minX,y:-image.extent.minY))
+        }
         video.instructions=zip(boundaries,boundaries.dropFirst()).map { a,b in
-            EditInstruction(start:a,end:b,layers:layers.filter{$0.placement.start<=a && project.visibleEnd(of:$0.placement)>a},project:project,color:color,subtitles:subtitles,speed:speed)
+            let instruction=EditInstruction(start:a,end:b,layers:layers.filter{$0.placement.start<=a && project.visibleEnd(of:$0.placement)>a},project:project,color:color,subtitles:subtitles,speed:speed)
+            instruction.replacement=replacement; return instruction
         }
     }
     /// Output frame rate: the highest nominal source rate, snapped to a standard rate and capped at 60.
@@ -188,7 +196,13 @@ final class EditCompositor: NSObject, AVVideoCompositing {
             let size=request.renderContext.size,bounds=CGRect(origin:.zero,size:size)
             let ms=Int64((CMTimeGetSeconds(request.compositionTime)*1000*instruction.speed).rounded())
             var result=CIImage(color:CIColor(red:0,green:0,blue:0)).cropped(to:bounds)
-            for layer in instruction.layers {
+            if let image=instruction.replacement {
+                // The cover replaces every video track; it fits the canvas with black bars.
+                let scale=min(size.width/image.extent.width,size.height/image.extent.height)
+                let fitted=image.transformed(by:CGAffineTransform(scaleX:scale,y:scale))
+                result=fitted.transformed(by:CGAffineTransform(translationX:bounds.midX-fitted.extent.midX,y:bounds.midY-fitted.extent.midY)).cropped(to:bounds).composited(over:result)
+            }
+            for layer in instruction.layers where instruction.replacement == nil {
                 let pip=instruction.project.layers.first{$0.id == layer.placement.clip.id}
                 if pip?.hidden ?? instruction.project.isVideoHidden { continue }
                 // A missing frame (gap in the source) repeats the previous one instead of stopping preview or export.

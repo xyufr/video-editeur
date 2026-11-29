@@ -75,6 +75,10 @@ The project ends at the latest video endpoint. Gaps reveal lower tracks, or blac
 
 Use the speed menu beside Play to choose 0.25×, 0.5×, 0.75×, 1×, 1.25×, 1.5×, or 2×. This is a whole-project setting: both preview and exported video use it. At 2×, output duration is halved; at 0.5× it doubles. Video, subtitles, text, transitions, original audio, and background music are retimed together, with audio pitch preservation. The editing timeline and its timestamps stay in original project time. Transcription also uses original timing. Speed is saved in the project and supports undo; old projects default to 1×. This does not provide individual clip speed ramps.
 
+## Export file size
+
+The export bitrate follows the source videos: 1.5× the highest bitrate shown at once (side-by-side split cells add up), never above the former rate for busy footage (6 bits per pixel per second, 12 for HDR) and never below a floor that keeps burned-in subtitles sharp (0.6 bits per pixel per second, at least 0.8 Mbps; doubled for HDR). A still-image music video therefore stays close to its original size instead of growing to the full rate; with **Use Cover Image for Whole Video** a still-picture rate is used (0.25 bits per pixel per second, at least 0.3 Mbps) with keyframes every 30 seconds, since only subtitles change. Keyframes are placed at most every 5 seconds (VideoToolbox otherwise adds one per second, which on grainy still pictures made up most of the file). Audio is AAC 192 kbps.
+
 ## Multiple videos, effects, and HDR
 
 - Append media using **Add Media** (`⌘I`). Videos are arranged sequentially. The top **Import Video** action still starts a new project.
@@ -125,6 +129,20 @@ If an older version shortened imported music to the remaining video duration, im
 3. Apply. Preview and export use the same region. Undo with `⌘Z`; press Esc or click the tool again to exit selection mode. The video editing menu manages saved regions.
 
 Smart repair and patch are interpolation from the surrounding picture, not AI inpainting or motion tracking: large text over detailed scenery can leave a soft area, and moving text is not followed. The default time range covers the whole clip; adjust it to the text's actual appearance. Regions stay fixed in the frame and are drawn before app-added subtitles. Source files remain unchanged. Settings are saved using source-video times and follow trimming/splitting. Older projects keep their solid-colour regions. Filmstrip thumbnails still show the original source.
+
+## MP4 cover
+
+Click **Cover** at the bottom right of the preview:
+
+- **Use Current Frame as Cover** — the frame at the playhead, exactly as exported (subtitles, text, effects, split screen and region removal included).
+- **Choose Image as Cover…** — any local image (JPEG, PNG, HEIC…); the file is only read and is referenced by the project.
+- **Use Cover Image for Whole Video** (image covers only; without one it first asks for an image) — every frame of the preview and export shows the cover image instead of the video picture, fitted with black bars; sound, music and subtitles are unchanged and timeline tiles show the image. Useful for still-image music videos. Click it again to restore the video picture; choosing another image keeps the switch.
+- **Swap Cover Photo (Whole Picture, Sound Unchanged)…** — saves `<name>-cover.mp4` next to the project's video (numbered if the name is taken) and shows it in Finder: the whole picture becomes the cover photo (fitted with black bars, still-picture bitrate, keyframes every 30 s), the sound is copied byte for byte, and the photo is embedded as the thumbnail. No subtitles or edits are applied and the original is not changed. It needs an image cover (it asks for one if none is set); a project without video asks for the MP4, a read-only folder asks where to save. Embedded text-subtitle tracks cannot be carried by the MP4 writer and are left out. For subtitles burned in as well, use **Use Cover Image for Whole Video** and export.
+- **Preview Cover** shows the result; **Clear Cover** returns to no cover (players then show the first frame).
+
+In the preview, the cover is shown like a player poster: right after you choose it, and whenever playback is paused at the very start. Press play, or move the playhead, to see the video again; a frame cover redraws after edits.
+
+The cover is saved in the project (undo with `⌘Z`) and written into the exported MP4 as iTunes cover art (`covr`, max 1920 px JPEG), which Finder, QuickTime, Photos, VLC and ffmpeg-based players read as the video's poster. A frame cover keeps its timeline time; if the project becomes shorter it uses the last frame. Older projects export without cover art as before. Upload sites that ask for their own cover may ignore embedded cover art.
 
 ## Interface language
 
