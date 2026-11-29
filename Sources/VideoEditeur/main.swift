@@ -155,6 +155,36 @@ if CommandLine.arguments.contains("--check-local-library") {
     if CommandLine.arguments[1] == "--smoke-export-hidden" { p.hideVideoTrack=true; p.cues=[] }
     let app=NSApplication.shared; _=app
     do { try VideoExporter().run(project:p,destination:destination) { _ in }; print("EXPORT_OK \(destination.path)") } catch { fputs("\(error)\n",stderr); exit(1) }
+} else if CommandLine.arguments.count >= 4,CommandLine.arguments[1] == "--smoke-export-srt" {
+    // --smoke-export-srt video out.mp4: export option row, then video + one SRT per language read back.
+    _=NSApplication.shared
+    do {
+        let source=URL(fileURLWithPath:CommandLine.arguments[2]),destination=URL(fileURLWithPath:CommandLine.arguments[3])
+        var p=try Project().replacingClips([VideoClip(path:source.path,duration:try MediaProbe(source.path).duration)])
+        p.playbackRate=2
+        p.cues=[Cue(language:.fr,start:0,end:1000,text:"Bonjour"),Cue(language:.zh,start:0,end:1000,text:"你好"),Cue(language:.zh,start:1000,end:2000,text:"再见")]
+        let editor=EditorController(); _=editor.view; editor.commit(p)
+        let (alert,_,subtitles,_)=try editor.exportOptionsAlert()
+        guard subtitles.isEnabled,subtitles.toolTip?.contains(".fr.srt") == true,alert.buttons.count == 3,alert.buttons[1].isEnabled,alert.buttons[2].keyEquivalent == "\u{1b}" else { throw SubtitleError.invalid("Subtitle row or subtitles-only button disabled") }
+        alert.layout()
+        if let view=alert.window.contentView,let bitmap=view.bitmapImageRepForCachingDisplay(in:view.bounds) {
+            view.cacheDisplay(in:view.bounds,to:bitmap)
+            try? bitmap.representation(using:.png,properties:[:])?.write(to:destination.deletingPathExtension().appendingPathExtension("dialog-\(InterfaceLanguage.current.rawValue).png"))
+        }
+        let empty=EditorController(); _=empty.view; var q=p; q.cues=[]; empty.commit(q)
+        let emptyAlert=try empty.exportOptionsAlert()
+        guard !emptyAlert.2.isEnabled,!emptyAlert.0.buttons[1].isEnabled else { throw SubtitleError.invalid("Subtitle options enabled without subtitles") }
+        try VideoExporter().run(project:editor.project,destination:destination) { _ in }
+        let files=try EditorController.writeSubtitleFiles(project:editor.project,besides:destination)
+        let stem=destination.deletingPathExtension().lastPathComponent
+        guard files.map(\.lastPathComponent) == [stem+".fr.srt",stem+".zh.srt"] else { throw SubtitleError.invalid("Unexpected SRT names \(files)") }
+        let zh=try SRT.parse(String(contentsOf:files[1],encoding:.utf8),language:.zh)
+        guard zh.map(\.text) == ["你好","再见"],zh[1].start == 500,zh[1].end == 1000 else { throw SubtitleError.invalid("SRT content or speed timing wrong: \(zh)") }
+        // Subtitles only: an existing set is kept and the next set is numbered.
+        let again=try EditorController.writeSubtitleFiles(project:editor.project,besides:destination,keepExisting:true)
+        guard again.map(\.lastPathComponent) == [stem+"-2.fr.srt",stem+"-2.zh.srt"],FileManager.default.fileExists(atPath:files[0].path) else { throw SubtitleError.invalid("Subtitles-only overwrote or misnamed: \(again)") }
+        print("EXPORT_SRT_OK \((files+again).map(\.lastPathComponent))"); exit(0)
+    } catch { fputs("\(error)\n",stderr); exit(1) }
 } else if CommandLine.arguments.count >= 5,CommandLine.arguments[1] == "--export-cover-picture" {
     // --export-cover-picture video out.mp4 image: exports with the image replacing the whole picture; prints sizes.
     _=NSApplication.shared

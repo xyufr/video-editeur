@@ -783,5 +783,16 @@ check("Export bitrate follows the sources between a floor and the former per-pix
         && ExportBitRate.keyFrameInterval(stillPicture:true) == 30 && ExportBitRate.keyFrameInterval(stillPicture:false) == 5
         && ExportBitRate.target(width:3840,height:2160,hdr:true,sourceRate:1_000_000) == Int(3840.0*2160*1.2)
 }
+check("Exported subtitle files: one per language with cues, export speed applied, text tracks and removed rows left out") {
+    var p=Project(); p.duration=10000; p.playbackRate=2
+    let track=TextTrack(name:"T")
+    p.textTracks=[track]
+    p.cues=[Cue(language:.fr,start:2000,end:4000,text:"B"),Cue(language:.fr,start:0,end:1000,text:"A"),Cue(language:.zh,start:9000,end:12000,text:"尾"),
+            Cue(language:.zh,start:12000,end:13000,text:"超出"),Cue(language:.en,start:0,end:1000,text:"Title",trackID:track.id)]
+    let files=p.subtitleFiles()
+    guard files.map(\.language) == [.fr,.zh],files[0].cues.map(\.text) == ["A","B"],files[0].cues[1].start == 1000,files[0].cues[1].end == 2000,
+          files[1].cues.count == 1,files[1].cues[0].end == 5000 else { return false }
+    return p.removingSubtitleLanguage(.zh).subtitleFiles().map(\.language) == [.fr]
+}
 print("\(passed) passed, \(failures) failed")
 exit(failures == 0 ? 0:1)

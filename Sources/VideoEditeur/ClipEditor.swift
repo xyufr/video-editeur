@@ -181,14 +181,58 @@ extension EditorController {
             commit(next,name:L("视频裁剪与特效"))
         } catch { showError(error) }
     }
-    func chooseExportColor() -> VideoColor? {
+    static let exportSubtitleFilesKey="editor.exportSubtitleFiles"
+    enum ExportChoice { case video(VideoColor,subtitleFiles: Bool), subtitlesOnly }
+    /// Output format and whether SRT files are written beside the video (remembered between exports),
+    /// or the subtitle files alone.
+    func chooseExport() -> ExportChoice? {
+        do {
+            let (alert,choice,subtitles,formats)=try exportOptionsAlert()
+            let response=alert.runModal()
+            if response == .alertSecondButtonReturn { return .subtitlesOnly }
+            guard response == .alertFirstButtonReturn else { return nil }
+            if subtitles.isEnabled { UserDefaults.standard.set(subtitles.state == .on,forKey:Self.exportSubtitleFilesKey) }
+            return .video(formats[choice.indexOfSelectedItem],subtitleFiles:subtitles.state == .on)
+        } catch { showError(error); return nil }
+    }
+    func exportOptionsAlert() throws -> (NSAlert,NSPopUpButton,NSButton,[VideoColor]) {
         do {
             let (formats,description)=try MediaProbe.formats(project)
             let alert=NSAlert(); alert.messageText=L("选择输出格式"); alert.informativeText=description
-            let choice=NSPopUpButton(frame:NSRect(x:0,y:0,width:420,height:28)); choice.addItems(withTitles:formats.map(\.title)); choice.selectItem(at:formats.count-1)
-            alert.accessoryView=choice; alert.addButton(withTitle:L("继续导出")); alert.addButton(withTitle:L("取消"))
-            guard alert.runModal() == .alertFirstButtonReturn else { return nil }; return formats[choice.indexOfSelectedItem]
-        } catch { showError(error); return nil }
+            let box=NSView(frame:NSRect(x:0,y:0,width:420,height:62))
+            let choice=NSPopUpButton(frame:NSRect(x:0,y:32,width:420,height:28)); choice.addItems(withTitles:formats.map(\.title)); choice.selectItem(at:formats.count-1); box.addSubview(choice)
+            let languages=project.subtitleFiles().map(\.language)
+            let subtitles=NSButton(checkboxWithTitle:L("同时导出字幕文件（SRT）"),target:nil,action:nil); subtitles.frame=NSRect(x:2,y:2,width:416,height:22)
+            subtitles.toolTip=languages.isEmpty ? L("工程中没有字幕") : L("在视频旁保存 {0}，时间按导出速度",[languages.map { "."+$0.rawValue+".srt" }.joined(separator:" / ")])
+            subtitles.isEnabled = !languages.isEmpty
+            subtitles.state = !languages.isEmpty && UserDefaults.standard.bool(forKey:Self.exportSubtitleFilesKey) ? .on : .off
+            subtitles.identifier=NSUserInterfaceItemIdentifier("exportSubtitleFiles"); box.addSubview(subtitles)
+            alert.accessoryView=box; alert.addButton(withTitle:L("继续导出"))
+            let only=alert.addButton(withTitle:L("只导出字幕")); only.isEnabled = !languages.isEmpty; only.identifier=NSUserInterfaceItemIdentifier("exportSubtitlesOnly")
+            only.toolTip=languages.isEmpty ? L("工程中没有字幕") : L("不导出视频，直接在导出目录保存 {0}",[languages.map { "."+$0.rawValue+".srt" }.joined(separator:" / ")])
+            alert.addButton(withTitle:L("取消")).keyEquivalent="\u{1b}"
+            return (alert,choice,subtitles,formats)
+        }
+    }
+    /// `<video name>.<language>.srt` beside the exported video, written only after the video succeeded.
+    /// With `keepExisting`, a taken name set moves to `<name>-2.<language>.srt` and so on instead of replacing.
+    static func writeSubtitleFiles(project: Project,besides video: URL,keepExisting: Bool=false) throws -> [URL] {
+        let files=project.subtitleFiles(),folder=video.deletingLastPathComponent(),base=video.deletingPathExtension().lastPathComponent
+        func urls(_ stem: String) -> [URL] { files.map { folder.appendingPathComponent(stem+"."+$0.language.rawValue+".srt") } }
+        var targets=urls(base),n=2
+        while keepExisting && targets.contains(where:{ FileManager.default.fileExists(atPath:$0.path) }) { targets=urls(base+"-\(n)"); n+=1 }
+        for (file,url) in zip(files,targets) { try SRT.encode(file.cues).write(to:url,atomically:true,encoding:.utf8) }
+        return targets
+    }
+    /// Writes only the SRT files into the export folder, named after the project's video, without a dialog.
+    func exportSubtitleFilesOnly() {
+        let stem=URL(fileURLWithPath:project.videoPath.isEmpty ? (project.allClips.first?.path ?? "Subtitles") : project.videoPath).deletingPathExtension().lastPathComponent
+        do {
+            let files=try Self.writeSubtitleFiles(project:project,besides:videoOutputDirectory.appendingPathComponent(stem+".mp4"),keepExisting:true)
+            guard !files.isEmpty else { throw SubtitleError.invalid(L("工程中没有字幕")) }
+            statusLabel.stringValue=L("字幕文件：{0}",[files.map(\.lastPathComponent).joined(separator:"、")])
+            NSWorkspace.shared.activateFileViewerSelecting(files)
+        } catch { statusLabel.stringValue=error.localizedDescription; showError(error) }
     }
 }
 

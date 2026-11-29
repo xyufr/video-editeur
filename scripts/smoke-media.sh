@@ -28,6 +28,7 @@ rgb=subprocess.check_output(['ffmpeg','-loglevel','error','-ss','2','-i',sys.arg
 assert max(rgb)<30, list(rgb)
 PY
 echo 'PASS cover photo replaces the picture, keeps audio packets; keep-video rewrite keeps both'
+"$APP" --smoke-export-srt "$CHECK_DIR/横屏 sample.mp4" "$CHECK_DIR/srt-out.mp4"
 "$APP" --smoke-services "$CHECK_DIR/横屏 sample.mp4" "$CHECK_DIR/services"
 python3 - "$CHECK_DIR" <<'PY'
 import json, subprocess, sys

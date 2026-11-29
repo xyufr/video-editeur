@@ -1060,7 +1060,8 @@ final class EditorController: NSViewController, NSTableViewDataSource, NSTableVi
         guard !busy else { return }
         if project.isAudioOnly { exportLyrics(); return }
         guard !project.videoPath.isEmpty else { return }
-        guard let color=chooseExportColor() else { return }
+        guard let choice=chooseExport() else { return }
+        guard case let .video(color,subtitleFiles)=choice else { exportSubtitleFilesOnly(); return }
         let panel=NSSavePanel(); panel.allowedContentTypes=[.mpeg4Movie]; panel.nameFieldStringValue=URL(fileURLWithPath:project.videoPath).deletingPathExtension().lastPathComponent+"-subtitles.mp4"
         panel.directoryURL=videoOutputDirectory
         guard panel.runModal() == .OK,let url=panel.url else { return }
@@ -1072,7 +1073,8 @@ final class EditorController: NSViewController, NSTableViewDataSource, NSTableVi
                 try job.run(project:snapshot,destination:url,color:color) { value in
                     if Date().timeIntervalSince(last)>0.15 || value == 1 { last=Date(); DispatchQueue.main.async { self?.progress.doubleValue=value; self?.statusLabel.stringValue=L("正在导出 · {0}%", [String(describing: Int(value*100))]) } }
                 }
-                DispatchQueue.main.async { self?.exporter=nil; self?.setBusy(false); self?.statusLabel.stringValue=L("导出完成：{0}", [String(describing: url.lastPathComponent)]); NSWorkspace.shared.activateFileViewerSelecting([url]) }
+                let srt=subtitleFiles ? try EditorController.writeSubtitleFiles(project:snapshot,besides:url) : []
+                DispatchQueue.main.async { self?.exporter=nil; self?.setBusy(false); self?.statusLabel.stringValue=L("导出完成：{0}", [String(describing: url.lastPathComponent)])+(srt.isEmpty ? "" : " · "+L("字幕文件：{0}",[srt.map(\.lastPathComponent).joined(separator:"、")])); NSWorkspace.shared.activateFileViewerSelecting([url]+srt) }
             } catch { DispatchQueue.main.async { self?.exporter=nil; self?.setBusy(false); self?.statusLabel.stringValue=error.localizedDescription; self?.showError(error) } }
         }
     }

@@ -320,3 +320,19 @@ public enum Translator {
         return (cues, source.count - cues.count)
     }
 }
+
+extension Project {
+    /// Subtitle files written beside an exported video: one per language row with cues (text tracks are
+    /// on-screen titles, not subtitles), in export time (playback speed applied), clipped to the video.
+    public func subtitleFiles() -> [(language: Language, cues: [Cue])] {
+        subtitleLanguages.compactMap { language in
+            let cues=cues.filter { $0.trackID == nil && $0.language == language && $0.start < duration }.sorted { $0.start < $1.start }.map { cue -> Cue in
+                var result=cue
+                result.start=Int64((Double(cue.start)/speed).rounded())
+                result.end=max(result.start+1,Int64((Double(min(cue.end,duration))/speed).rounded()))
+                return result
+            }
+            return cues.isEmpty ? nil : (language,cues)
+        }
+    }
+}
