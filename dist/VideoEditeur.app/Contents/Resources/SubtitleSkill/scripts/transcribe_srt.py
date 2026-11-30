@@ -16,6 +16,7 @@
 
 import argparse
 import os
+import re
 import sys
 from pathlib import Path
 
@@ -49,6 +50,40 @@ def _flush(words):
     if not text:
         return None
     return {"start": words[0].start, "end": words[-1].end, "text": text}
+
+
+# Whisper 在静音/纯音乐段常凭训练数据“幻觉”出的字幕署名（不是真实语音）。
+# 只收录署名类句子；“merci d'avoir regardé” 等可能真实说出的话不过滤。
+HALLUCINATION_PATTERNS = [re.compile(p) for p in (
+    r"sous[- ]?titrage (de la )?soci[eé]t[eé] radio[- ]?canada",
+    r"sous[- ]?titrage st ?'? ?501",
+    r"sous[- ]?titr(es|age) (r[eé]alis[eé]s? )?par (la communaut[eé] d'?)?amara\.org",
+    r"sous[- ]?titr(es|age) (fait|r[eé]alis[eé])s? par la communaut[eé] d'?amara\.org",
+    r"subtitles? by the amara\.org community",
+    r"字幕由\s*amara\.org\s*社区提供",
+    r"加拿大广播公司字幕",
+)]
+
+
+def _is_hallucination(text: str) -> bool:
+    """整段文字只由已知幻觉署名（及标点）组成时返回 True。"""
+    rest = text.strip().lower().replace("’", "'")
+    if not rest:
+        return False
+    for pattern in HALLUCINATION_PATTERNS:
+        rest = pattern.sub(" ", rest)
+    return not re.sub(r"[\W_]+", "", rest)
+
+
+def drop_hallucinations(segments):
+    """移除整段为幻觉署名的 Whisper segment，并打印被移除的内容。"""
+    kept = []
+    for seg in segments:
+        if _is_hallucination(seg.text):
+            print(f"移除疑似转写幻觉：{format_timestamp(seg.start)} {seg.text.strip()}", file=sys.stderr)
+            continue
+        kept.append(seg)
+    return kept
 
 
 def _find_soft_cut(words):
@@ -321,8 +356,10 @@ def transcribe_to_srt(audio_path: str, output_path: str, engine: str = "mlx",
         print("错误：没有可用的转写引擎", file=sys.stderr)
         sys.exit(1)
 
-    # 合并为合理的字幕段
+    # 去掉静音/音乐段的幻觉署名，再合并为合理的字幕段
+    segments = drop_hallucinations(segments)
     srt_segments = merge_words_to_segments(segments, max_line_ms=max_line_ms, pause_ms=pause_ms)
+    srt_segments = [seg for seg in srt_segments if not _is_hallucination(seg["text"])]
 
     # 写入 SRT 文件
     with open(output_path, "w", encoding="utf-8") as f:

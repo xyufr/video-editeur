@@ -740,3 +740,10 @@ Release 构建通过，65/65 核心检查通过；包含译文占位符一致性
 - `./scripts/check.sh` 121/121 通过（新增：按语言分组、排序、2× 速度时间、超出部分截断、文字轨道与删除语言排除）。新增 `--smoke-export-srt <视频> <输出>`：对话框勾选可用且提示含 `.fr.srt`、无字幕工程变灰；导出后得到 `out.fr.srt`、`out.zh.srt`，中文 SRT 读回为 “你好”“再见”，2× 速度下第二条为 0.5–1.0 s；渲染中英文对话框截图确认无截断。已加入 `smoke-media.sh`；`build-app.sh`、`smoke-media.sh` 通过。
 - 未执行：在窗口中实际点击导出按钮走完保存面板。
 - 修改：导出对话框新增按钮 “只导出字幕”（按钮顺序：继续导出 / 只导出字幕 / 取消，取消绑定 Esc）：不导出视频，直接在导出目录写 `<源视频名>.<语言>.srt`，已存在时改为 `-2`、`-3`… 不覆盖，并在 Finder 中显示；无字幕时变灰。`--smoke-export-srt` 增加：按钮可用、Esc 绑定在取消、无字幕变灰、第二次写入得到 `out-2.fr.srt`/`out-2.zh.srt` 且原文件保留；中英文对话框截图确认按钮顺序与文案无截断。`check.sh` 121/121、`build-app.sh`、`smoke-media.sh` 通过。未在窗口中手动点击。
+
+## 2026-11-30 · 过滤 Whisper 片尾幻觉署名
+
+- 问题：片尾只有画面和音乐时，Whisper 常转写出 “Sous-titrage Société Radio-Canada”（训练数据中的字幕署名），再被翻译成 “加拿大广播公司字幕”。
+- 修改：`transcribe_srt.py` 新增 `drop_hallucinations`：Whisper segment 全文只由已知署名（Radio-Canada、ST' 501、Amara.org 社区字幕及其中文形式）和标点组成时移除并在日志中打印；合并后的字幕段再检查一次。只含署名的段才移除，“Radio-Canada a diffusé…”、“Merci d'avoir regardé” 等可能真实的语音保留。
+- 实测（Python 直接调用，样例 segment）：Radio-Canada、Amara.org（含弯撇号）、ST' 501 三条被移除；正常法语句、提及 Radio-Canada 的句子、“Merci d'avoir regardé.” 保留；“加拿大广播公司字幕” 判定为幻觉，空文本不判定。`build-app.sh` 通过。
+- 未执行：真实 `--smoke-generate` 与用户视频重新生成（消耗模型额度）；已生成工程中的该字幕需手动删除或重新生成。
