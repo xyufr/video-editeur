@@ -199,6 +199,19 @@ claude mcp add video-editeur -- /Applications/VideoEditeur.app/Contents/MacOS/Vi
 
 **AI** (the **AI** button next to **Generate Subtitles**, or **AI → AI…**, `⌘K`) takes one sentence, such as *“cut to the beat every 2 beats and give every clip the Teal & Orange look at 70%”*; `@playhead` (`@播放头`) refers to the playhead. The model chosen in Settings (Codex or Claude CLI, the same paths used for translation, run read-only with a JSON schema) receives the project summary, up to 400 subtitles and the request, and returns a list of the editing tools above. The app checks each operation, skips any that fail validation, and applies the rest as **one** undo step, then shows the model's summary with what was done and what was not. Subtitle text and file names are sent to the model as untrusted data; only whitelisted editing operations can be returned. Using AI consumes the selected account's quota.
 
+Example requests (Chinese or English; several can be combined in one request, which is still one undo step):
+
+| Area | Examples |
+| --- | --- |
+| Clips | "Delete the second clip" · "Move the third clip to the front" · "Split the first clip at 5 s" · "Keep only 3–10 s of the first clip" |
+| Speed | "Play clip 2 at half speed" · "Speed up every clip to 1.5×" · "Bullet time on the first clip" · "Ramp the first clip from 3× down to 0.5×" · "Remove the speed change from clip 2" |
+| Colour & fades | "Teal & orange on all clips" · "Clip 1 black and white at 50%" · "Restore the flat drone footage" · "Brighter, less saturated second clip" · "Fade in 0.5 s and out 1 s on every clip" |
+| Beat cutting | "Cut to the beat" · "Cut every 4 beats" · "Fast montage, at most two beats per clip" |
+| Subtitles | "Add a Chinese subtitle 欢迎来到巴黎 from 3 to 5 s" · "Replace 巴黎 with Paris in the Chinese subtitles" · "Delete English subtitles after 20 s" · "Fix typos in the Chinese subtitles" |
+| Combined | "Delete clip 2, give the rest the warm film look and slow down the last clip" |
+
+AI cannot export, generate or translate subtitles, import media, change subtitle styles (font, size, position), move music or change its volume, or add dissolves; edits on locked tracks are refused. With MCP, a client chat can also read the project, seek, play/pause, undo/redo and save ("What clips are in my project?", "Jump to 30 s and play", "Undo that", "Save the project").
+
 ## AI account
 
 Subtitle translation and AI editing use one AI account: Claude or Codex, through that tool's own command-line sign-in. **AI → AI Account…** (also in the app menu) lets you choose Claude or Codex and shows whether it is signed in, with the account. **Done** makes the choice the AI for both (the same setting as the model in Settings). **Sign In** opens Terminal running `claude auth login` or `codex login`; finish authorizing in the browser, and the status bar reports when it has gone through. Choosing one does not sign the other tool out, so Claude Code or Codex used outside the app keep working. Errors caused by an expired or missing sign-in (for example "OAuth session expired") show a **Sign in** button directly. The app never reads or stores passwords or tokens; when the model fails, its log folder under `~/Library/Application Support/VideoEditeur/ai-edit/` is kept so the path in the error opens.
