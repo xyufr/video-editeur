@@ -747,3 +747,50 @@ Release 构建通过，65/65 核心检查通过；包含译文占位符一致性
 - 修改：`transcribe_srt.py` 新增 `drop_hallucinations`：Whisper segment 全文只由已知署名（Radio-Canada、ST' 501、Amara.org 社区字幕及其中文形式）和标点组成时移除并在日志中打印；合并后的字幕段再检查一次。只含署名的段才移除，“Radio-Canada a diffusé…”、“Merci d'avoir regardé” 等可能真实的语音保留。
 - 实测（Python 直接调用，样例 segment）：Radio-Canada、Amara.org（含弯撇号）、ST' 501 三条被移除；正常法语句、提及 Radio-Canada 的句子、“Merci d'avoir regardé.” 保留；“加拿大广播公司字幕” 判定为幻觉，空文本不判定。`build-app.sh` 通过。
 - 未执行：真实 `--smoke-generate` 与用户视频重新生成（消耗模型额度）；已生成工程中的该字幕需手动删除或重新生成。
+
+## 2026-12-02 · 应用性能优化
+
+- 修改：
+  - `SubtitleCore/Project.swift`：`active(at:)` 改为先按时间和可见性过滤再对命中条目排序，避免每次 30 Hz 播放回调和导出逐帧对全部字幕排序；`validate()` 改为单次遍历分组与 O(1) 轨道样式查表。
+  - `VideoComposition.swift` / `Renderer.swift`：`MediaProbe` 增加按 `(path, size, mtime, inode)` 校验的线程安全缓存并缓存 `estimatedDataRate`；`EditedAsset` 复用同路径 `AVURLAsset` 与预计算 `isHidden`；`EditCompositor` 缓存已栅格化的字幕叠加层 `CIImage`、预适配替换封面图、静态 `CGColorSpace` 并省略被完全覆盖的纯黑底合成；`VideoRegionRenderer.rebuilt` 模糊前裁剪至选区外延 12 px 环形区域；`SubtitleRenderer` 在无背景色时跳过二次 `backgroundRect` 排版；`VideoExporter` 设置 `alwaysCopiesSampleData = false`、按样本使用 `autoreleasepool`、音视频泵分离至独立队列并行运行。
+  - `TimelineThumbnails.swift` / `SplitScreenEditor.swift` / `LocalMediaLibrary.swift`：缩略图与波形按 `(path, sourceStart, sourceEnd)` 跨编辑复用缓存（移除分屏重复加载）；波形生成改为零拷贝指针读取与整数峰值累计；缩略图使用 `generateCGImagesAsynchronously` 并在取消时立即中止；本地素材库扫描放宽关键帧容差、预缓存 `NSImage` 并用 `Set` 判定已添加状态。
+  - `Views.swift` / `EditorController.swift` / `MediaGrid.swift` / `ClipEditor.swift`：时间轴播放头拆分至独立 `TimelinePlayheadView` 子视图，播放移动播放头不再重绘整条时间轴；`TimelineView.draw` 与 `resetCursorRects` 一次性预计算行索引并批量绘制波形矩形与刻度线，缓存表头 SF Symbol；`PreviewOverlay` 仅在命中框/分隔线变化时异步更新光标区域，播放期间仅在活跃字幕或状态变化时重绘；`EditorController` 合并高频 `AVPlayer.seek` 请求、缓存剪切/删除按钮、仅在选中变化时同步列表选择、为素材网格增加签名比对避免每次编辑重建卡片、将自动保存移至串行后台队列并与 `persistNow()` 同步。
+- 已执行并通过：
+  - `./scripts/check.sh`：122/122 通过（新增 `active(at:)` 排序/隐藏轨一致性及重复/无效轨道 ID 校验）。
+  - `./scripts/build-app.sh`：Release 编译、打包与 ad-hoc 签名通过。
+  - `./scripts/smoke-media.sh`：横屏/竖屏/旋转导出、帧与图片封面、替换画面、换封面照片流 MD5 校验、SRT 导出、9 项服务检查全部通过。
+  - `./scripts/check-editing.sh`：多片段叠化/特效、混音转写、10-bit HLG/PQ 导出与高亮渐变误差（均值 0.55，最大 1）全部通过。
+  - `./scripts/check-multitrack.sh`：中英文界面下多轨、分屏、黑边检测、智能去字、跨轨拖动与撤销检查全部通过。
+- 限制与未执行：上述媒体/打包脚本因需要系统 VideoToolbox / CoreGraphics / AppKit 服务而在非沙箱会话中运行；未在真实窗口中对长视频（数十分钟/上千条字幕）进行人工交互播放与拖动计时对比，未运行消耗额度的 `--smoke-generate`。
+
+## 2026-12-02 · 自动卡点、LUT 调色、MCP 与 AI
+
+- 修改：新增 `SubtitleCore/BeatDetection.swift`（本地节拍检测与 `cuttingToBeat`）、`ColorLook.swift`（8 种内置风格、`.cube` 3D/1D 解析与重采样，`VideoClip.look` 可选字段）、`AgentTools.swift`（MCP 与 AI 共用的工具定义与纯工程编辑）；应用侧新增 `BeatSync.swift`、`ColorGrading.swift`、`AgentBridge.swift`（`--mcp` stdio 服务器 + 0600 Unix 套接字桥）、`AIEdit.swift`、`AIChecks.swift`；`VideoComposition.swift` 在亮度/对比/饱和之后应用 LUT；`Generation.swift` 抽出 `runStructured` 供翻译与 AI 共用；菜单新增 “AI”。
+- 已执行并通过：
+  - `./scripts/check.sh`：129/129（新增 7 项： 120 BPM 点击音轨检测、静音无节拍、卡点剪切/字幕跟随/锁定拒绝、`.cube` 3D/1D/65³ 重采样与错误文件、内置风格取值范围、look 持久化与旧工程解码、AgentTools 编辑与拒绝非法输入）。
+  - `./scripts/build-app.sh`：Release 构建与签名通过。
+  - `dist/.../VideoEditeur --check-ai-tools video.mp4 clicks.m4a`（ffmpeg 生成的 12 s testsrc2 视频与 120 BPM 点击音乐，临时目录）：真实 `--mcp` 子进程经临时套接字完成 initialize / tools/list / 未知方法 / get_project；split_clip 与 history 撤销；视频轨锁定时 delete_clip 返回错误且无弹窗；set_look 全部片段；LUT 渲染黑白风格 Δ74.8、50% 强度 Δ37.7、恒等 .cube Δ0.24；节拍检测 120.1 BPM，自动卡点剪切点 3090 / 7080 ms 均落在节拍上。
+  - `./scripts/smoke-media.sh`、`./scripts/check-editing.sh`：全部通过（含 HLG/PQ 导出）。
+- 未执行/限制：未做实际窗口界面检查（LUT、自动卡点、AI、MCP 说明对话框的中英文布局与输入）；未用真实 Claude Desktop / Codex 客户端连接 MCP；AI 未实际调用模型（消耗额度）；节拍检测只用合成点击音轨验证，真实音乐的准确度未评估；HDR 时间轴上 LUT 会截断 SDR 白以上高光。
+- 补充修复（同日）：AI 调用 Claude 失败时错误标题由 “Claude 翻译失败” 改为 “AI（Claude）失败”；登录过期提示同时识别 authenticate / OAuth / expired / unauthorized（翻译同样受益）；AI 失败时保留 `ai-edit/<id>/` 目录，错误中的日志路径可打开（成功后仍删除）。`check.sh` 129/129、`build-app.sh`、`--check-ai-tools` 通过；未用过期登录实际复现该弹窗。
+- AI 账户登录（同日）：新增 `ModelAccount.swift` 与 “AI › AI 账户登录…”（应用菜单同有），读取 `claude auth status --json` / `codex login status`，在“终端”中运行 `claude auth login` / `codex login` 并每 3 秒检测是否已登录；`showError` 遇到 Claude/Codex 登录类错误时提供“登录 …”按钮。`check.sh` 129/129、`build-app.sh`、`--check-ai-tools`（新增假 CLI 的已登录/未登录/缺失状态与错误识别）、`smoke-media.sh`（含 9 项服务检查）通过；真实 `codex login status` 输出 “Logged in using ChatGPT” 已确认可解析。未实际在窗口中点开对话框，未执行真实登录流程。
+- 更名（同日）：界面、错误、文档中的 “Magic AI” 统一改为 “AI”（菜单 “AI › AI…” `⌘K`），代码 `MagicAI.swift` → `AIEdit.swift`，失败日志目录 `magic/` → `ai-edit/`；保留 UserDefaults 键 `editor.magicPrompt` 以沿用已保存的上次输入。`check.sh` 129/129、`build-app.sh`、`--check-ai-tools` 通过。
+- AI 账户简化（同日）：“AI › AI 账户…” 改为单一选择（Claude 或 Codex）+ 一行状态（已登录 · 账户 / 未登录 / 找不到路径），按钮 “完成 / 登录（或重新登录）/ 取消”；“完成” 写入设置中的模型，翻译与 AI 剪辑共用。不自动退出另一个 CLI 的登录。
+- 顶栏（同日）：“生成字幕” 改为纯文字、按标题宽度自适应（中文 82 pt，原 142 pt），右侧新增 “✨ AI” 按钮（打开 AI 剪辑，与 ⌘K 相同，忙碌或无素材时禁用）；新建/导入也按标题自适应，标题变化（如 “继续字幕生成”）自动重新布局。最小窗口宽度中文 1140→1160、英文 1200 以免顶栏与面板开关重叠。`--check-ai-tools` 在中英文最小宽度下检查 “生成字幕/继续字幕生成” 两种标题均无重叠、标题不截断；`check.sh` 129/129、`build-app.sh` 通过。未在真实窗口截图核对外观。
+
+## 2026-12-02 · 单片段变速与曲线变速
+
+- 修改：新增 `SubtitleCore/ClipSpeed.swift`（`speed` / `speedRamp` 可选字段、六种曲线预设、源时间↔时间轴换算、按固定源时间网格离散的速度段、`movingStart`/`movingEnd`）；`VideoEditing.swift` 的时长、字幕重映射、分割、播放头裁剪，`VideoLayers.swift` 附加轨道分割，`SplitScreen.swift` 与 `BeatDetection.swift` 改用速度感知换算；`VideoComposition.swift` 按源长度插入后逐段 `scaleTimeRange`（视频与原声同步，音频补齐空段），去字区域按变速后的源时间取区域；时间轴拖动边缘、缩略图与波形、去字区域时间输入随速度换算；新增 `SpeedEditor.swift`（“视频剪辑 › 变速…” `⇧⌘R`，常规/曲线、强度、实时显示新长度、恢复原速），时间轴标题显示 “⏩ 2×”；MCP/AI 新增 `set_speed`、`set_speed_ramp`。
+- 已执行：
+  - `./scripts/check.sh`：133/133（新增 4 项：2×/0.5× 时长与字幕/后续片段跟随、分割与播放头裁剪落在正确源帧、越界速度被拒；六种预设的换算往返误差 ≤3 ms、分割后总长不变且字幕不动、乱序关键帧无效、附加轨道曲线片段分割首尾相接；旧工程缺省字段解码与保存往返；AgentTools 设置/曲线/自定义关键帧/移除及拒绝 50×）。
+  - `./scripts/build-app.sh`：通过。
+  - `.build/debug/VideoEditeur --check-ai-tools video.mp4 clicks.m4a`（ffmpeg 生成的 8 s testsrc2 + 正弦音视频、120 BPM 点击音乐，临时目录）：2×、0.5×、英雄时刻曲线的合成时长与原声轨长度符合片段时长；各 1/5、1/2、4/5 处输出帧与按映射取的源帧 Δ0.0（未映射的源帧 Δ7.7）；2× 带字幕实际导出 4069 ms（期望 4000）；MCP `set_speed_ramp` 及撤销；其余既有 MCP/LUT/卡点检查通过。
+  - `./scripts/smoke-media.sh`、`./scripts/check-editing.sh`：全部通过。
+- 未执行/限制：未在真实窗口中打开变速对话框、拖动变速片段边缘或检查中英文布局；曲线变速以 40–200 ms 源时间分段渲染，极慢速度在低帧率素材上会重复帧；未用长视频评估多段曲线的预览性能。
+
+## 2026-12-02 · 音乐波形显示
+
+- 修改：时间轴音乐片段显示波形（`Views.swift` `drawMusicWaveform`，按 `sourceStart..sourceEnd` 切片整文件峰值，高度随音量缩放并保留下限）；`TimelineThumbnails.swift` 新增 `loadMusicWaveform`，后台按文件路径读取一次整段峰值（复用视频波形读取），裁剪/移动音乐不重读；新建工程时清空。视频片段原有波形不变。
+- 已执行：`check.sh` 133/133；`build-app.sh` 通过；`--check-ai-tools video.mp4 clicks.m4a` 新增检查：120 BPM 点击音乐 600 个峰值，各点击处 ≥0.98、点击间 ≤0.000，并经 `loadMusicWaveform` 送达时间轴；临时离屏渲染时间轴截图确认音乐轨每 0.5 s 一条峰值、文件名可读（截图钩子已移除）。
+- 未执行/限制：未在真实窗口中拖动裁剪音乐观察重绘；长音乐（>4 分钟）峰值上限 12000 个，放大到很高倍率时波形较粗。
+

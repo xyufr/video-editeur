@@ -6,11 +6,14 @@ import SubtitleCore
 
 enum VideoColor: String {
     case sdr, hlg, pq
+    private static let sdrSpace = CGColorSpace(name: CGColorSpace.itur_709)!
+    private static let hlgSpace = CGColorSpace(name: CGColorSpace.itur_2100_HLG)!
+    private static let pqSpace = CGColorSpace(name: CGColorSpace.itur_2100_PQ)!
     var title: String { switch self { case .sdr:return "SDR · H.264 / BT.709"; case .hlg:return "HDR HLG · HEVC 10-bit / BT.2020"; case .pq:return "HDR PQ · HEVC 10-bit / BT.2020" } }
     var transfer: String { switch self { case .sdr:return AVVideoTransferFunction_ITU_R_709_2; case .hlg:return AVVideoTransferFunction_ITU_R_2100_HLG; case .pq:return AVVideoTransferFunction_SMPTE_ST_2084_PQ } }
     var primaries: String { self == .sdr ? AVVideoColorPrimaries_ITU_R_709_2 : AVVideoColorPrimaries_ITU_R_2020 }
     var matrix: String { self == .sdr ? AVVideoYCbCrMatrix_ITU_R_709_2 : AVVideoYCbCrMatrix_ITU_R_2020 }
-    var space: CGColorSpace { CGColorSpace(name:self == .sdr ? CGColorSpace.itur_709 : self == .hlg ? CGColorSpace.itur_2100_HLG : CGColorSpace.itur_2100_PQ)! }
+    var space: CGColorSpace { switch self { case .sdr: return Self.sdrSpace; case .hlg: return Self.hlgSpace; case .pq: return Self.pqSpace } }
     var properties: [String:Any] { [AVVideoColorPrimariesKey:primaries,AVVideoTransferFunctionKey:transfer,AVVideoYCbCrMatrixKey:matrix] }
 }
 struct MediaProbe {
@@ -19,13 +22,36 @@ struct MediaProbe {
     let duration: Int64
     let size: CGSize
     let fps: Float
+    let estimatedDataRate: Double
     var description: String { "\(Int(size.width)) × \(Int(size.height)) · \(color == .sdr ? L("SDR / 未标记 HDR") : color == .hlg ? "HLG" : "PQ")\(dolbyVision ? L(" · Dolby Vision 基础层") : "")" }
+    private struct CacheKey: Hashable {
+        let path: String
+        let fileSize: UInt64
+        let modified: TimeInterval
+        let fileNumber: UInt64
+    }
+    private static let cacheLock = NSLock()
+    private static var cache: [CacheKey: MediaProbe] = [:]
+    private static func cacheKey(for path: String) -> CacheKey? {
+        guard let attrs = try? FileManager.default.attributesOfItem(atPath: path) else { return nil }
+        let fileSize = (attrs[.size] as? NSNumber)?.uint64Value ?? 0
+        let modified = (attrs[.modificationDate] as? Date)?.timeIntervalSinceReferenceDate ?? 0
+        let fileNumber = (attrs[.systemFileNumber] as? NSNumber)?.uint64Value ?? 0
+        return CacheKey(path: path, fileSize: fileSize, modified: modified, fileNumber: fileNumber)
+    }
     init(_ path: String) throws {
+        let key = Self.cacheKey(for: path)
+        if let key {
+            Self.cacheLock.lock()
+            let cached = Self.cache[key]
+            Self.cacheLock.unlock()
+            if let cached { self = cached; return }
+        }
         let asset=AVURLAsset(url:URL(fileURLWithPath:path))
         guard let track=asset.tracks(withMediaType:.video).first else { throw SubtitleError.invalid(L("无法读取视频：{0}", [String(describing: path)])) }
         let seconds=CMTimeGetSeconds(asset.duration)
         guard seconds.isFinite,seconds>0,seconds<1e9 else { throw SubtitleError.invalid(L("视频时长无效")) }
-        duration=Int64(seconds*1000); fps=track.nominalFrameRate
+        duration=Int64(seconds*1000); fps=track.nominalFrameRate; estimatedDataRate=Double(track.estimatedDataRate)
         let rect=CGRect(origin:.zero,size:track.naturalSize).applying(track.preferredTransform)
         size=CGSize(width:abs(rect.width),height:abs(rect.height))
         guard let description=track.formatDescriptions.first else { throw SubtitleError.invalid(L("视频缺少格式信息")) }
@@ -36,6 +62,12 @@ struct MediaProbe {
         let atoms=extensions[kCMFormatDescriptionExtension_SampleDescriptionExtensionAtoms] as? NSDictionary
         let codec=CMFormatDescriptionGetMediaSubType(format)
         dolbyVision=atoms?["dvcC"] != nil || atoms?["dvvC"] != nil || codec == 0x64766831 || codec == 0x64766865
+        if let key {
+            Self.cacheLock.lock()
+            if Self.cache.count >= 256 { Self.cache.removeAll(keepingCapacity: true) }
+            Self.cache[key] = self
+            Self.cacheLock.unlock()
+        }
     }
     static func formats(_ project: Project) throws -> ([VideoColor],String) {
         let probes=try project.allClips.map{try MediaProbe($0.path)}
@@ -53,6 +85,7 @@ struct RenderLayer {
     let transform: CGAffineTransform
     let placement: ClipPlacement
     let outgoing: Int64
+    let isHidden: Bool
 }
 final class EditInstruction: NSObject, AVVideoCompositionInstructionProtocol {
     let timeRange: CMTimeRange
@@ -93,12 +126,20 @@ struct EditedAsset {
         asset=AVMutableComposition(); video=AVMutableVideoComposition(); audio=AVMutableAudioMix()
         var layers: [RenderLayer]=[],parameters: [AVAudioMixInputParameters]=[]
         let places=project.renderPlacements
-        let frameDuration=Self.outputFrameDuration(rates:Set(places.map(\.clip.path)).compactMap { AVURLAsset(url:URL(fileURLWithPath:$0)).tracks(withMediaType:.video).first?.nominalFrameRate })
+        let mainCount=project.placements.count
+        let layerByID=Dictionary(uniqueKeysWithValues:project.layers.map { ($0.id,$0) })
+        var urlAssets: [String:AVURLAsset]=[:]
+        func sourceAsset(_ path: String) -> AVURLAsset {
+            if let cached=urlAssets[path] { return cached }
+            let created=AVURLAsset(url:URL(fileURLWithPath:path)); urlAssets[path]=created; return created
+        }
+        let frameDuration=Self.outputFrameDuration(rates:Set(places.map(\.clip.path)).compactMap { try? MediaProbe($0).fps })
         for (i,p) in places.enumerated() {
-            let source=AVURLAsset(url:URL(fileURLWithPath:p.clip.path))
+            let source=sourceAsset(p.clip.path)
             guard let v=source.tracks(withMediaType:.video).first,
                   let target=asset.addMutableTrack(withMediaType:.video,preferredTrackID:kCMPersistentTrackID_Invalid) else { throw SubtitleError.invalid(L("找不到视频：{0}", [String(describing: p.clip.path)])) }
-            let sourceRange=CMTimeRange(start:CMTime(value:p.clip.sourceStart,timescale:1000),duration:CMTime(value:p.clip.duration,timescale:1000))
+            // Media is laid out at source speed first; `scaleToClipSpeed` then stretches it to the clip's timeline length.
+            let sourceRange=CMTimeRange(start:CMTime(value:p.clip.sourceStart,timescale:1000),duration:CMTime(value:p.clip.sourceLength,timescale:1000))
             // Edit lists can start with an empty segment (no picture); only real media counts, and the
             // hold-frame code below fills the gap with the first frame.
             let media=v.segments.filter { !$0.isEmpty }.map(\.timeMapping.target)
@@ -117,16 +158,30 @@ struct EditedAsset {
             try holdFrame(sourceStart:range.start,at:destination,duration:leading)
             try target.insertTimeRange(range,of:v,at:CMTimeAdd(destination,leading))
             try holdFrame(sourceStart:CMTimeSubtract(CMTimeRangeGetEnd(range),sampleDuration),at:CMTimeAdd(CMTimeAdd(destination,leading),range.duration),duration:trailing)
+            /// Per-clip speed: scale each constant-speed piece, last first so earlier positions stay put.
+            func scaleToClipSpeed(_ track: AVMutableCompositionTrack) {
+                guard p.clip.hasSpeedChange else { return }
+                for s in p.clip.speedSegments.reversed() {
+                    let start=CMTimeAdd(destination,CMTime(value:s.sourceStart-p.clip.sourceStart,timescale:1000))
+                    track.scaleTimeRange(CMTimeRange(start:start,duration:CMTime(value:s.sourceEnd-s.sourceStart,timescale:1000)),toDuration:CMTime(value:s.duration,timescale:1000))
+                }
+            }
+            scaleToClipSpeed(target)
             // A split cell that ends before the project keeps showing its last frame (see `visibleEnd`).
             let held=project.visibleEnd(of:p)-p.end
             if held>0 { try holdFrame(sourceStart:CMTimeSubtract(CMTimeRangeGetEnd(range),sampleDuration),at:CMTime(value:p.end,timescale:1000),duration:CMTime(value:held,timescale:1000)) }
-            let isLayer=project.layers.contains{$0.id == p.clip.id}
-            let outgoing = !isLayer && i+1<project.placements.count ? places[i+1].clip.transition : 0
-            layers.append(RenderLayer(trackID:target.trackID,transform:v.preferredTransform,placement:p,outgoing:outgoing))
-            if (isLayer ? !(project.layers.first{$0.id == p.clip.id}?.muted ?? false) : !project.isVideoMuted),let a=source.tracks(withMediaType:.audio).first,let at=asset.addMutableTrack(withMediaType:.audio,preferredTrackID:kCMPersistentTrackID_Invalid) {
+            let layerEntry=layerByID[p.clip.id]
+            let isLayer=layerEntry != nil
+            let outgoing = !isLayer && i+1<mainCount ? places[i+1].clip.transition : 0
+            layers.append(RenderLayer(trackID:target.trackID,transform:v.preferredTransform,placement:p,outgoing:outgoing,isHidden:layerEntry?.hidden ?? project.isVideoHidden))
+            if (isLayer ? !(layerEntry?.muted ?? false) : !project.isVideoMuted),let a=source.tracks(withMediaType:.audio).first,let at=asset.addMutableTrack(withMediaType:.audio,preferredTrackID:kCMPersistentTrackID_Invalid) {
                 let r=CMTimeRangeGetIntersection(sourceRange,otherRange:a.timeRange)
                 if CMTimeGetSeconds(r.duration)>0 {
                     try at.insertTimeRange(r,of:a,at:CMTimeAdd(CMTime(value:p.start,timescale:1000),CMTimeSubtract(r.start,sourceRange.start)))
+                    // Cover the whole source range so every speed piece lines up with the picture.
+                    let missing=CMTimeSubtract(CMTimeRangeGetEnd(sourceRange),CMTimeRangeGetEnd(r))
+                    if p.clip.hasSpeedChange,CMTimeGetSeconds(missing)>0 { at.insertEmptyTimeRange(CMTimeRange(start:CMTimeAdd(destination,CMTimeSubtract(CMTimeRangeGetEnd(r),sourceRange.start)),duration:missing)) }
+                    scaleToClipSpeed(at)
                     let param=AVMutableAudioMixInputParameters(track:at)
                     let fadeIn=max(p.clip.transition,p.clip.effects.fadeIn),fadeOut=max(outgoing,p.clip.effects.fadeOut)
                     param.audioTimePitchAlgorithm = .spectral
@@ -138,7 +193,7 @@ struct EditedAsset {
             }
         }
         for music in project.music where music.start<project.duration {
-            let source=AVURLAsset(url:URL(fileURLWithPath:music.path))
+            let source=sourceAsset(music.path)
             guard let track=source.tracks(withMediaType:.audio).first,let target=asset.addMutableTrack(withMediaType:.audio,preferredTrackID:kCMPersistentTrackID_Invalid) else { throw SubtitleError.invalid(L("无法读取背景音乐：{0}",[music.path])) }
             let requested=CMTimeRange(start:CMTime(value:music.sourceStart,timescale:1000),duration:CMTime(value:min(music.duration,project.duration-music.start),timescale:1000))
             let range=CMTimeRangeGetIntersection(requested,otherRange:track.timeRange)
@@ -181,6 +236,8 @@ struct EditedAsset {
 }
 /// Float compositing retains values above SDR white until the final output conversion.
 final class EditCompositor: NSObject, AVVideoCompositing {
+    private static let sRGBSpace = CGColorSpace(name: CGColorSpace.sRGB)!
+    private static let blackPixel = CIImage(color: CIColor(red: 0, green: 0, blue: 0))
     var supportsHDRSourceFrames: Bool { true }
     var supportsWideColorSourceFrames: Bool { true }
     var sourcePixelBufferAttributes: [String:Any]? { [kCVPixelBufferPixelFormatTypeKey as String:[kCVPixelFormatType_420YpCbCr10BiPlanarVideoRange,kCVPixelFormatType_32BGRA]] }
@@ -188,6 +245,14 @@ final class EditCompositor: NSObject, AVVideoCompositing {
     private let queue=DispatchQueue(label:"studio.edit.compositor")
     /// Last decoded frame per source track (queue-confined), reused when a frame is missing inside the file.
     private var lastFrames: [CMPersistentTrackID:CVPixelBuffer]=[:]
+    private struct SubtitleCache {
+        let size: CGSize
+        let cues: [Cue]
+        let styles: [SubtitleStyle]
+        let image: CIImage
+    }
+    private var subtitleCache: SubtitleCache?
+    private var replacementCache: (source: CIImage, size: CGSize, fitted: CIImage)?
     private let context=CIContext(options:[.workingColorSpace:CGColorSpace(name:CGColorSpace.extendedLinearITUR_2020)!, .workingFormat:CIFormat.RGBAh,.cacheIntermediates:false])
     func renderContextChanged(_ newRenderContext: AVVideoCompositionRenderContext) {}
     func startRequest(_ request: AVAsynchronousVideoCompositionRequest) {
@@ -195,22 +260,32 @@ final class EditCompositor: NSObject, AVVideoCompositing {
             guard let instruction=request.videoCompositionInstruction as? EditInstruction,let target=request.renderContext.newPixelBuffer() else { request.finish(with:SubtitleError.invalid(L("无法创建合成画面"))); return }
             let size=request.renderContext.size,bounds=CGRect(origin:.zero,size:size)
             let ms=Int64((CMTimeGetSeconds(request.compositionTime)*1000*instruction.speed).rounded())
-            var result=CIImage(color:CIColor(red:0,green:0,blue:0)).cropped(to:bounds)
+            var result: CIImage?
             if let image=instruction.replacement {
                 // The cover replaces every video track; it fits the canvas with black bars.
-                let scale=min(size.width/image.extent.width,size.height/image.extent.height)
-                let fitted=image.transformed(by:CGAffineTransform(scaleX:scale,y:scale))
-                result=fitted.transformed(by:CGAffineTransform(translationX:bounds.midX-fitted.extent.midX,y:bounds.midY-fitted.extent.midY)).cropped(to:bounds).composited(over:result)
+                if let cached=self.replacementCache,cached.source === image,cached.size == size {
+                    result=cached.fitted
+                } else {
+                    let scale=min(size.width/image.extent.width,size.height/image.extent.height)
+                    let fitted=image.transformed(by:CGAffineTransform(scaleX:scale,y:scale))
+                    let composed=fitted.transformed(by:CGAffineTransform(translationX:bounds.midX-fitted.extent.midX,y:bounds.midY-fitted.extent.midY)).cropped(to:bounds).composited(over:Self.blackPixel.cropped(to:bounds))
+                    self.replacementCache=(image,size,composed)
+                    result=composed
+                }
             }
             for layer in instruction.layers where instruction.replacement == nil {
-                let pip=instruction.project.layers.first{$0.id == layer.placement.clip.id}
-                if pip?.hidden ?? instruction.project.isVideoHidden { continue }
+                if layer.isHidden { continue }
                 // A missing frame (gap in the source) repeats the previous one instead of stopping preview or export.
                 guard let buffer=request.sourceFrame(byTrackID:layer.trackID) ?? self.lastFrames[layer.trackID] else { continue }
                 self.lastFrames[layer.trackID]=buffer
                 let flip=CGAffineTransform(scaleX:1,y:-1)
-                var frame=CIImage(cvPixelBuffer:buffer).transformed(by:flip).transformed(by:layer.transform).transformed(by:flip)
-                frame=frame.transformed(by:CGAffineTransform(translationX:-frame.extent.minX,y:-frame.extent.minY))
+                var frame=CIImage(cvPixelBuffer:buffer)
+                if !layer.transform.isIdentity {
+                    frame=frame.transformed(by:flip).transformed(by:layer.transform).transformed(by:flip)
+                }
+                if frame.extent.minX != 0 || frame.extent.minY != 0 {
+                    frame=frame.transformed(by:CGAffineTransform(translationX:-frame.extent.minX,y:-frame.extent.minY))
+                }
                 if let crop=layer.placement.clip.crop,!crop.isEmpty {
                     let kept=crop.keptRect(in:frame.extent.size)
                     frame=frame.cropped(to:kept).transformed(by:CGAffineTransform(translationX:-kept.minX,y:-kept.minY))
@@ -218,36 +293,76 @@ final class EditCompositor: NSObject, AVVideoCompositing {
                 // Full canvas: fit with black bars. Split-screen cell: fill the cell and crop the overflow.
                 let cell=layer.placement.clip.frame.map { CGRect(x:$0.x*size.width,y:$0.y*size.height,width:$0.width*size.width,height:$0.height*size.height) } ?? bounds
                 let scale=layer.placement.clip.frame == nil ? min(cell.width/frame.extent.width,cell.height/frame.extent.height) : max(cell.width/frame.extent.width,cell.height/frame.extent.height)
-                frame=frame.transformed(by:CGAffineTransform(scaleX:scale,y:scale))
-                frame=frame.transformed(by:CGAffineTransform(translationX:cell.midX-frame.extent.midX,y:cell.midY-frame.extent.midY)).cropped(to:cell)
+                if abs(scale-1)>1e-6 {
+                    frame=frame.transformed(by:CGAffineTransform(scaleX:scale,y:scale))
+                }
+                let dx=cell.midX-frame.extent.midX, dy=cell.midY-frame.extent.midY
+                if abs(dx)>1e-6 || abs(dy)>1e-6 {
+                    frame=frame.transformed(by:CGAffineTransform(translationX:dx,y:dy))
+                }
+                frame=frame.cropped(to:cell)
                 let e=layer.placement.clip.effects,elapsed=ms-layer.placement.start,remaining=layer.placement.end-ms
                 if e.brightness != 0 || e.contrast != 1 || e.saturation != 1 {
                     frame=frame.applyingFilter("CIColorControls",parameters:[kCIInputBrightnessKey:e.brightness,kCIInputContrastKey:e.contrast,kCIInputSaturationKey:e.saturation])
                 }
-                let sourceTime=min(layer.placement.clip.sourceStart+elapsed,layer.placement.clip.sourceEnd-1)
-                frame=VideoRegionRenderer.apply(to:frame,clip:layer.placement.clip,sourceTime:sourceTime,size:size)
+                if let look=layer.placement.clip.look,look.intensity>0,let cube=LookCache.shared.cube(for:look) {
+                    // LUTs expect gamma-encoded Rec.709/sRGB input; values outside 0…1 (HDR highlights) are clamped by the cube.
+                    let extent=frame.extent
+                    let graded=frame.applyingFilter("CIColorCubeWithColorSpace",parameters:["inputCubeDimension":cube.size,"inputCubeData":cube.data,"inputColorSpace":Self.sRGBSpace]).cropped(to:extent)
+                    frame=look.intensity >= 0.999 ? graded : frame.applyingFilter("CIDissolveTransition",parameters:[kCIInputTargetImageKey:graded,kCIInputTimeKey:look.intensity]).cropped(to:extent)
+                }
+                if let regions=layer.placement.clip.eraseRegions,!regions.isEmpty {
+                    let sourceTime=min(layer.placement.clip.sourceTime(atOffset:elapsed),layer.placement.clip.sourceEnd-1)
+                    frame=VideoRegionRenderer.apply(to:frame,clip:layer.placement.clip,sourceTime:sourceTime,size:size)
+                }
                 // Only the incoming image fades in for a dissolve; the outgoing image remains opaque underneath.
                 var alpha=1.0
                 if layer.placement.clip.transition>0 { alpha=min(alpha,Double(elapsed)/Double(layer.placement.clip.transition)) }
                 if e.fadeIn>0 { alpha=min(alpha,Double(elapsed)/Double(e.fadeIn)) }
                 if e.fadeOut>0 { alpha=min(alpha,Double(remaining)/Double(e.fadeOut)) }
-                frame=frame.composited(over:CIImage(color:CIColor(red:0,green:0,blue:0)).cropped(to:cell))
+                let coversCell = frame.extent.minX <= cell.minX + 0.001 && frame.extent.minY <= cell.minY + 0.001 && frame.extent.maxX >= cell.maxX - 0.001 && frame.extent.maxY >= cell.maxY - 0.001
+                if !coversCell {
+                    frame=frame.composited(over:Self.blackPixel.cropped(to:cell))
+                }
                 if alpha<1 { frame=frame.applyingFilter("CIColorMatrix",parameters:["inputAVector":CIVector(x:0,y:0,z:0,w:max(0,alpha))]) }
-                result=frame.composited(over:result)
+                if let existing=result {
+                    result=frame.composited(over:existing)
+                } else if alpha >= 1 && cell == bounds {
+                    result=frame
+                } else {
+                    result=frame.composited(over:Self.blackPixel.cropped(to:bounds))
+                }
             }
-            if instruction.subtitles,!instruction.project.active(at:ms).isEmpty {
-                guard let cg=CGContext(data:nil,width:Int(size.width),height:Int(size.height),bitsPerComponent:8,bytesPerRow:0,space:CGColorSpace(name:CGColorSpace.sRGB)!,bitmapInfo:CGImageAlphaInfo.premultipliedLast.rawValue) else { request.finish(with:SubtitleError.invalid(L("无法绘制字幕"))); return }
-                SubtitleRenderer.draw(project:instruction.project,at:ms,size:size,context:cg)
-                if let image=cg.makeImage() { result=CIImage(cgImage:image).composited(over:result) }
+            var finalImage=result ?? Self.blackPixel.cropped(to:bounds)
+            if instruction.subtitles {
+                let active=instruction.project.active(at:ms)
+                if !active.isEmpty {
+                    let styles=active.map { instruction.project.style(for:$0) }
+                    let overlay: CIImage?
+                    if let cached=self.subtitleCache,cached.size == size,cached.cues == active,cached.styles == styles {
+                        overlay=cached.image
+                    } else {
+                        guard let cg=CGContext(data:nil,width:Int(size.width),height:Int(size.height),bitsPerComponent:8,bytesPerRow:0,space:Self.sRGBSpace,bitmapInfo:CGImageAlphaInfo.premultipliedLast.rawValue) else { request.finish(with:SubtitleError.invalid(L("无法绘制字幕"))); return }
+                        SubtitleRenderer.draw(cues:active,project:instruction.project,size:size,context:cg)
+                        if let image=cg.makeImage() {
+                            let ci=CIImage(cgImage:image)
+                            self.subtitleCache=SubtitleCache(size:size,cues:active,styles:styles,image:ci)
+                            overlay=ci
+                        } else {
+                            overlay=nil
+                        }
+                    }
+                    if let overlay { finalImage=overlay.composited(over:finalImage) }
+                }
             }
-            self.context.render(result,to:target,bounds:bounds,colorSpace:instruction.color.space)
+            self.context.render(finalImage,to:target,bounds:bounds,colorSpace:instruction.color.space)
             CVBufferSetAttachment(target,kCVImageBufferColorPrimariesKey,instruction.color.primaries as CFString,.shouldPropagate)
             CVBufferSetAttachment(target,kCVImageBufferTransferFunctionKey,instruction.color.transfer as CFString,.shouldPropagate)
             CVBufferSetAttachment(target,kCVImageBufferYCbCrMatrixKey,instruction.color.matrix as CFString,.shouldPropagate)
             request.finish(withComposedVideoFrame:target)
         } }
     }
-    func cancelAllPendingVideoCompositionRequests() { queue.sync { lastFrames.removeAll() } }
+    func cancelAllPendingVideoCompositionRequests() { queue.sync { lastFrames.removeAll(); subtitleCache=nil; replacementCache=nil } }
 }
 
 /// Text removal inside user-drawn boxes. `smart` and `patch` rebuild the background each frame from the
@@ -279,7 +394,10 @@ enum VideoRegionRenderer {
     /// that differ clearly from that estimate (dilated a little to cover outlines and shadows) are replaced.
     static func rebuilt(_ image: CIImage,box: CGRect,strokesOnly: Bool) -> CIImage {
         // Lightly blurred and clamped so single noisy pixels and the frame edge do not streak across the box.
-        let source=image.clampedToExtent().applyingGaussianBlur(sigma:1.2)
+        // Restrict blur input to a tight ring around the box so GPU work stays local to the erase region.
+        let ring=box.insetBy(dx:-12,dy:-12).intersection(image.extent)
+        let source=(ring.isNull || ring.isEmpty ? image : image.cropped(to:ring)).clampedToExtent().applyingGaussianBlur(sigma:1.2)
+        let boxImage=image.cropped(to:box)
         let gap: CGFloat=2
         func pixel(_ x: CGFloat,_ y: CGFloat) -> CIImage { source.cropped(to:CGRect(x:floor(x),y:floor(y),width:1,height:1)).clampedToExtent().cropped(to:box) }
         /// One column (or row) outside the box, repeated across it.
@@ -304,7 +422,7 @@ enum VideoRegionRenderer {
             .applyingFilter("CIColorClamp").cropped(to:box)
         guard strokesOnly else { return background }
         // Stroke mask: luminance distance from the estimate, thresholded, dilated and softened.
-        let difference=image.cropped(to:box).applyingFilter("CIColorAbsoluteDifference",parameters:["inputImage2":background])
+        let difference=boxImage.applyingFilter("CIColorAbsoluteDifference",parameters:["inputImage2":background])
         let weights=CIVector(x:0.3*7,y:0.59*7,z:0.11*7,w:0),bias=CIVector(x:-0.55,y:-0.55,z:-0.55,w:1)
         let level=difference.applyingFilter("CIColorMatrix",parameters:["inputRVector":weights,"inputGVector":weights,"inputBVector":weights,"inputAVector":CIVector(x:0,y:0,z:0,w:0),"inputBiasVector":bias]).applyingFilter("CIColorClamp")
         let radius=max(1.5,min(box.width,box.height)*0.05)
@@ -314,14 +432,14 @@ enum VideoRegionRenderer {
         // to have nearby picture, fall back to the edge interpolation.
         let keep=mask.applyingFilter("CIColorInvert")
         let sigma=max(3,radius*2.5)
-        let weighted=image.cropped(to:box).applyingFilter("CIMultiplyCompositing",parameters:[kCIInputBackgroundImageKey:keep])
+        let weighted=boxImage.applyingFilter("CIMultiplyCompositing",parameters:[kCIInputBackgroundImageKey:keep])
         let spread=weighted.clampedToExtent().applyingGaussianBlur(sigma:sigma).cropped(to:box)
         let weight=keep.clampedToExtent().applyingGaussianBlur(sigma:sigma).cropped(to:box)
         // CIDivideBlendMode computes background ÷ input.
         let local=weight.applyingFilter("CIDivideBlendMode",parameters:[kCIInputBackgroundImageKey:spread]).applyingFilter("CIColorClamp").cropped(to:box)
         let confidence=weight.applyingFilter("CIColorMatrix",parameters:["inputRVector":CIVector(x:8,y:0,z:0,w:0),"inputGVector":CIVector(x:8,y:0,z:0,w:0),"inputBVector":CIVector(x:8,y:0,z:0,w:0),"inputAVector":CIVector(x:0,y:0,z:0,w:0),"inputBiasVector":CIVector(x:0,y:0,z:0,w:1)]).applyingFilter("CIColorClamp")
         let filled=mix(background,local,confidence)
-        return mix(image.cropped(to:box),filled,mask)
+        return mix(boxImage,filled,mask)
     }
 }
 

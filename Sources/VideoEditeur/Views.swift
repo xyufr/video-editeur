@@ -15,6 +15,8 @@ final class ActionButton: NSButton {
         if let symbol { image=NSImage(systemSymbolName:symbol,accessibilityDescription:title); imagePosition = .imageLeading }
     }
     @objc func invoke() { actionBlock?() }
+    /// Header buttons size to their title, so a new title lays the window out again.
+    override var title: String { didSet { if title != oldValue { var view=superview; while let v=view { v.needsLayout=true; view=v.superview } } } }
 }
 final class ActionPopUp: NSPopUpButton {
     var actionBlock: (()->Void)?
@@ -158,6 +160,8 @@ final class PreviewOverlay: NSView {
     var onEraseSelected: (()->Void)?
     var onEraseCancelled: (()->Void)?
     var hitBoxes: [(UUID,CGRect)] = []
+    private var lastCursorHitBoxes: [(UUID,CGRect)] = []
+    private var lastCursorDividers: [SplitDivider] = []
     /// Split-screen dividers are draggable only while paused, like subtitle selection boxes.
     var showsDividers=true
     var onDividerMoved: ((SplitDivider,Double)->Void)?
@@ -229,7 +233,8 @@ final class PreviewOverlay: NSView {
             ctx.restoreGState()
         }
         ctx.restoreGState(); ctx.saveGState()
-        for d in dividers {
+        let currentDividers=dividers
+        for d in currentDividers {
             let dragging=dividerDrag?.divider == d
             let (a,b)=dividerLine(d,position:dragging ? dividerDrag!.position : nil)
             ctx.setStrokeColor((dragging ? accent : NSColor.white.withAlphaComponent(0.55)).cgColor); ctx.setLineWidth(dragging ? 2 : 1)
@@ -251,14 +256,25 @@ final class PreviewOverlay: NSView {
             for point in [CGPoint(x:box.minX,y:box.minY),CGPoint(x:box.maxX,y:box.minY),CGPoint(x:box.minX,y:box.maxY),CGPoint(x:box.maxX,y:box.maxY)] { ctx.fillEllipse(in:CGRect(x:point.x-3,y:point.y-3,width:6,height:6)) }
         }
         ctx.restoreGState()
-        window?.invalidateCursorRects(for:self)
+        let boxesChanged = hitBoxes.count != lastCursorHitBoxes.count || zip(hitBoxes,lastCursorHitBoxes).contains { $0.0 != $1.0 || $0.1 != $1.1 }
+        if boxesChanged || currentDividers != lastCursorDividers {
+            lastCursorHitBoxes=hitBoxes
+            lastCursorDividers=currentDividers
+            DispatchQueue.main.async { [weak self] in
+                guard let self else { return }
+                self.window?.invalidateCursorRects(for:self)
+            }
+        }
     }
     override func resetCursorRects() {
         guard editingEnabled else { return }
         let r=videoRect
         if eraseMode { addCursorRect(r,cursor:.crosshair); return }
         for d in dividers { addCursorRect(dividerBand(d),cursor:d.vertical ? .resizeLeftRight : .resizeUpDown) }
-        let locked=Set(project.cues.filter { project.isLocked($0) }.map(\.id))
+        guard !hitBoxes.isEmpty else { return }
+        let hitIDs=Set(hitBoxes.map(\.0))
+        var locked=Set<UUID>()
+        for cue in project.cues where hitIDs.contains(cue.id) && project.isLocked(cue) { locked.insert(cue.id) }
         for (id,box) in hitBoxes where !locked.contains(id) { addCursorRect(box.offsetBy(dx:r.minX,dy:r.minY),cursor:.openHand) }
         if let hit=hitBoxes.first(where:{$0.0 == selected}),!locked.contains(hit.0) {
             let band=min(6,(hit.1.height+8)/4)
@@ -341,6 +357,21 @@ final class PreviewOverlay: NSView {
     }
 
 }
+private final class TimelinePlayheadView: NSView {
+    override var isFlipped: Bool { true }
+    override func hitTest(_ point: NSPoint) -> NSView? { nil }
+    override func draw(_ dirtyRect: NSRect) {
+        let px: CGFloat=6
+        accent.setFill()
+        CGRect(x:px,y:29,width:1.5,height:max(0,bounds.height-29)).fill()
+        let head=NSBezierPath()
+        head.move(to:CGPoint(x:px-5,y:25))
+        head.line(to:CGPoint(x:px+5,y:25))
+        head.line(to:CGPoint(x:px,y:33))
+        head.close()
+        head.fill()
+    }
+}
 final class TimelineView: NSView {
     var canDropFiles: (([URL])->Bool)?
     /// The time is set when files are dropped on the "new video track" zone.
@@ -377,8 +408,14 @@ final class TimelineView: NSView {
     private var pendingLayerMove: VideoLayer?
     private var layerDropTime: Int64? { didSet { needsDisplay=true } }
     private var dropIndex: Int? { didSet { needsDisplay=true } }
-    override init(frame: NSRect) { super.init(frame:frame); registerForDraggedTypes([mediaClipDragType,.fileURL]) }
-    required init?(coder: NSCoder) { super.init(coder:coder); registerForDraggedTypes([mediaClipDragType,.fileURL]) }
+    private let playheadView=TimelinePlayheadView()
+    private static var symbolCache: [String:NSImage]=[:]
+    override init(frame: NSRect) { super.init(frame:frame); registerForDraggedTypes([mediaClipDragType,.fileURL]); addSubview(playheadView) }
+    required init?(coder: NSCoder) { super.init(coder:coder); registerForDraggedTypes([mediaClipDragType,.fileURL]); addSubview(playheadView) }
+    func updatePlayheadPosition() {
+        let nextFrame=CGRect(x:x(current)-6,y:0,width:12,height:bounds.height)
+        if playheadView.frame != nextFrame { playheadView.frame=nextFrame }
+    }
     private func mediaDrop(_ sender: NSDraggingInfo) -> (UUID,Int)? {
         let point=convert(sender.draggingLocation,from:nil)
         guard editingEnabled,point.x>=leading,
@@ -425,11 +462,17 @@ final class TimelineView: NSView {
         return insertMediaClip?(id,index) ?? false
     }
 
-    var project=Project() { didSet { needsLayout=true } }; var current: Int64=0; var selected: UUID? { didSet { needsDisplay=true; window?.invalidateCursorRects(for:self) } }; var pointsPerSecond: CGFloat=65
+    var project=Project() { didSet { needsLayout=true } }
+    var current: Int64=0 { didSet { if current != oldValue { updatePlayheadPosition() } } }
+    var selected: UUID? { didSet { if selected != oldValue { needsDisplay=true; window?.invalidateCursorRects(for:self) } } }
+    var pointsPerSecond: CGFloat=65 { didSet { if pointsPerSecond != oldValue { updatePlayheadPosition() } } }
     var clipThumbnails: [UUID:[NSImage?]]=[:]
     /// Cover image shown on every video tile while it replaces the picture.
     var pictureOverride: NSImage?
     var clipWaveforms: [UUID:[Float]]=[:]
+    /// Peaks over each music file's whole source (by path), so trims and moves slice them without re-reading.
+    var musicWaveforms: [String:[Float]]=[:]
+    var requestMusicWaveform: ((BackgroundMusic)->Void)?
     let videoHeight: CGFloat=76
     var selectedMusic: UUID?
     var selectMusic: ((UUID)->Void)?
@@ -464,11 +507,19 @@ final class TimelineView: NSView {
                 button.imagePosition = .imageOnly; addSubview(button); trackButtons.append(button)
             }
         }
-        for id in Array(layerButtons.keys) where !project.layers.contains(where:{$0.trackIdentifier == id}) {
+        let tracks=project.tracks
+        let subLanguages=project.subtitleLanguages
+        let subCount=subtitleTracksRequested || project.cues.contains(where: { $0.trackID == nil }) ? subLanguages.count : 0
+        let baseLayerY=51+CGFloat(subCount+tracks.count)*44
+        let layerTracks=project.layerTracks
+        let mainVideoY=baseLayerY+CGFloat(layerTracks.count)*(videoHeight+11)
+        let activeTrackIDs=Set(layerTracks.map { $0[0].trackIdentifier })
+        for id in Array(layerButtons.keys) where !activeTrackIDs.contains(id) {
             layerButtons.removeValue(forKey:id)?.forEach{$0.removeFromSuperview()}
         }
-        for (row,track) in project.layerTracks.enumerated() {
+        for (row,track) in layerTracks.enumerated() {
             let layer=track[0],id=layer.trackIdentifier
+            let rowY=baseLayerY+CGFloat(row)*(videoHeight+11)
             if layerButtons[id] == nil {
                 layerButtons[id]=(0..<3).map { index in
                     let button=NSButton(); button.tag=index; button.identifier=NSUserInterfaceItemIdentifier(id.uuidString)
@@ -480,8 +531,8 @@ final class TimelineView: NSView {
             let symbols=[layer.isLocked ? "lock.fill" : "lock.open",layer.hidden ? "eye.slash" : "eye",layer.muted ? "speaker.slash.fill" : "speaker.wave.2"]
             let labels=[L(layer.isLocked ? "解锁视频轨道" : "锁定视频轨道"),L(layer.hidden ? "显示视频轨道" : "隐藏视频轨道"),L(layer.muted ? "恢复视频原声" : "静音原视频")]
             for (i,button) in (layerButtons[id] ?? []).enumerated() {
-                button.frame=headerButtonFrame(i,row:videoRowY(layer.id),height:videoHeight)
-                let title=L("视频")+" \(project.layerTracks.count-row+1) · "+labels[i]
+                button.frame=headerButtonFrame(i,row:rowY,height:videoHeight)
+                let title=L("视频")+" \(layerTracks.count-row+1) · "+labels[i]
                 button.image=headerSymbol(symbols[i],title)
                 button.toolTip=title; button.setAccessibilityLabel(title)
                 button.state=states[i] ? .on : .off; button.contentTintColor=states[i] ? accent : muted
@@ -490,9 +541,10 @@ final class TimelineView: NSView {
         }
         // Subtitle language rows and text tracks have a lock and an eye, keyed by language code or track ID.
         var subtitleRows: [(key:String,title:String,locked:Bool,hidden:Bool)]=[]
-        if subtitleRowCount > 0 { for language in project.subtitleLanguages { subtitleRows.append((language.rawValue,language.rawValue.uppercased()+" · "+language.title,project.isLocked(language),!project.visible(language))) } }
-        for track in project.tracks { subtitleRows.append((track.id.uuidString,track.name,track.isLocked,track.isHidden)) }
-        for key in Array(subtitleButtons.keys) where !subtitleRows.contains(where:{ $0.key == key }) {
+        if subCount > 0 { for language in subLanguages { subtitleRows.append((language.rawValue,language.rawValue.uppercased()+" · "+language.title,project.isLocked(language),!project.visible(language))) } }
+        for track in tracks { subtitleRows.append((track.id.uuidString,track.name,track.isLocked,track.isHidden)) }
+        let activeSubtitleKeys=Set(subtitleRows.map(\.key))
+        for key in Array(subtitleButtons.keys) where !activeSubtitleKeys.contains(key) {
             subtitleButtons.removeValue(forKey:key)?.forEach { $0.removeFromSuperview() }
         }
         for (row,entry) in subtitleRows.enumerated() {
@@ -518,13 +570,15 @@ final class TimelineView: NSView {
         let symbols=[project.isVideoLocked ? "lock.fill" : "lock.open",project.isVideoHidden ? "eye.slash" : "eye",project.isVideoMuted ? "speaker.slash.fill" : "speaker.wave.2"]
         let labels=[L(project.isVideoLocked ? "解锁视频轨道" : "锁定视频轨道"),L(project.isVideoHidden ? "显示视频轨道" : "隐藏视频轨道"),L(project.isVideoMuted ? "恢复视频原声" : "静音原视频")]
         for (i,button) in trackButtons.enumerated() {
-            button.frame=headerButtonFrame(i,row:videoY,height:videoHeight)
+            button.frame=headerButtonFrame(i,row:mainVideoY,height:videoHeight)
             button.image=headerSymbol(symbols[i],labels[i])
             button.toolTip=labels[i]; button.setAccessibilityLabel(labels[i])
             let on=[project.isVideoLocked,project.isVideoHidden,project.isVideoMuted][i]
             button.state=on ? .on : .off; button.contentTintColor=on ? accent : muted
             button.isEnabled=editingEnabled && !project.clips.isEmpty
         }
+        if subviews.last !== playheadView { addSubview(playheadView,positioned:.above,relativeTo:nil) }
+        updatePlayheadPosition()
     }
     override func cancelOperation(_ sender: Any?) {
         if bodyDrag != nil { bodyDrag=nil; pendingTransfer=nil; transferGhost=nil; needsDisplay=true }
@@ -570,7 +624,10 @@ final class TimelineView: NSView {
         CGRect(x:9+CGFloat(index)*21,y:headerContentTop(row:row,height:height,buttons:true)+18,width:20,height:18)
     }
     private func headerSymbol(_ name: String, _ description: String) -> NSImage? {
-        NSImage(systemSymbolName:name,accessibilityDescription:description)?.withSymbolConfiguration(.init(pointSize:11,weight:.regular))
+        if let cached=Self.symbolCache[name] { return cached }
+        guard let image=NSImage(systemSymbolName:name,accessibilityDescription:description)?.withSymbolConfiguration(.init(pointSize:11,weight:.regular)) else { return nil }
+        Self.symbolCache[name]=image
+        return image
     }
     @objc private func trackControlPressed(_ sender: NSButton) { toggleVideoTrackControl?(sender.tag) }
     @objc private func subtitleControlPressed(_ sender: NSButton) {
@@ -602,81 +659,156 @@ final class TimelineView: NSView {
     override func resetCursorRects() {
         super.resetCursorRects()
         guard editingEnabled else { return }
-        for cue in project.cues where project.visible(cue) {
-            addCursorRect(rect(cue),cursor:.openHand)
+        let subLanguages=project.subtitleLanguages
+        let subCount=subtitleTracksRequested || project.cues.contains(where: { $0.trackID == nil }) ? subLanguages.count : 0
+        let tracks=project.tracks
+        let trackRowMap=Dictionary(uniqueKeysWithValues:tracks.enumerated().map { ($0.element.id,$0.offset+subCount) })
+        let languageRowMap=Dictionary(uniqueKeysWithValues:subLanguages.enumerated().map { ($0.element,$0.offset) })
+        let hiddenTrackIDs=Set(tracks.compactMap { $0.isHidden ? $0.id : nil })
+        func cueRect(_ cue: Cue) -> CGRect {
+            let row=cue.trackID.flatMap { trackRowMap[$0] } ?? (languageRowMap[cue.language] ?? 0)
+            return CGRect(x:x(cue.start),y:47+CGFloat(row)*44,width:max(2,x(cue.end)-x(cue.start)),height:32)
         }
-        if let cue=project.cues.first(where:{$0.id == selected && project.visible($0)}) {
-            addCursorRect(edgeHandle(cue,left:true),cursor:.resizeLeftRight)
-            addCursorRect(edgeHandle(cue,left:false),cursor:.resizeLeftRight)
+        var selectedCueRect: CGRect?
+        for cue in project.cues {
+            let isVisible=cue.trackID.map { !hiddenTrackIDs.contains($0) } ?? project.visible(cue.language)
+            guard isVisible else { continue }
+            let r=cueRect(cue)
+            addCursorRect(r,cursor:.openHand)
+            if cue.id == selected { selectedCueRect=r }
+        }
+        if let r=selectedCueRect {
+            addCursorRect(CGRect(x:r.minX-5,y:r.minY-2,width:10,height:r.height+4),cursor:.resizeLeftRight)
+            addCursorRect(CGRect(x:r.maxX-5,y:r.minY-2,width:10,height:r.height+4),cursor:.resizeLeftRight)
         }
     }
     override func draw(_ dirtyRect: NSRect) {
-        NSColor(srgbRed:0.08,green:0.09,blue:0.105,alpha:1).setFill(); bounds.fill()
+        NSColor(srgbRed:0.08,green:0.09,blue:0.105,alpha:1).setFill(); dirtyRect.fill()
+        let subLanguages=project.subtitleLanguages
+        let subCount=subtitleTracksRequested || project.cues.contains(where: { $0.trackID == nil }) ? subLanguages.count : 0
+        let tracks=project.tracks
+        let trackRowMap=Dictionary(uniqueKeysWithValues:tracks.enumerated().map { ($0.element.id,$0.offset+subCount) })
+        let languageRowMap=Dictionary(uniqueKeysWithValues:subLanguages.enumerated().map { ($0.element,$0.offset) })
+        let hiddenTrackIDs=Set(tracks.compactMap { $0.isHidden ? $0.id : nil })
+        let layerTracks=project.layerTracks
+        let baseLayerY=51+CGFloat(subCount+tracks.count)*44
+        let mainVideoY=baseLayerY+CGFloat(layerTracks.count)*(videoHeight+11)
+        var videoRowMap: [UUID:CGFloat]=[:]
+        for (i,track) in layerTracks.enumerated() {
+            let rowY=baseLayerY+CGFloat(i)*(videoHeight+11)
+            for layer in track { videoRowMap[layer.id]=rowY }
+        }
+        let renderPlacements=project.renderPlacements
+        let musicList=project.music
+        let bottomNewLayerY=mainVideoY+videoHeight+11+CGFloat(musicList.count)*44
+        func cueRect(_ cue: Cue) -> CGRect {
+            let row=cue.trackID.flatMap { trackRowMap[$0] } ?? (languageRowMap[cue.language] ?? 0)
+            return CGRect(x:x(cue.start),y:47+CGFloat(row)*44,width:max(2,x(cue.end)-x(cue.start)),height:32)
+        }
+        func cueVisible(_ cue: Cue) -> Bool {
+            cue.trackID.map { !hiddenTrackIDs.contains($0) } ?? project.visible(cue.language)
+        }
+        func rowYForClip(_ id: UUID) -> CGFloat { videoRowMap[id] ?? mainVideoY }
         // Rows holding the selected cue or video clip get a band and an accent bar in the header.
         var selectedRows: [ClosedRange<CGFloat>]=[]
-        if let cue=project.cues.first(where:{$0.id == selected && project.visible($0)}) { let r=rect(cue); selectedRows.append(r.minY-4...r.maxY+4) }
-        if let id=selectedClip,project.allClips.contains(where:{$0.id == id}) { let y=videoRowY(id); selectedRows.append(y...y+videoHeight) }
+        let selectedCue=selected.flatMap { id in project.cues.first(where:{ $0.id == id && cueVisible($0) }) }
+        if let cue=selectedCue { let r=cueRect(cue); selectedRows.append(r.minY-4...r.maxY+4) }
+        let selectedPlacement=selectedClip.flatMap { id in renderPlacements.first(where:{ $0.clip.id == id }) }
+        if let p=selectedPlacement { let y=rowYForClip(p.clip.id); selectedRows.append(y...y+videoHeight) }
         for row in selectedRows {
-            NSColor.white.withAlphaComponent(0.04).setFill()
-            CGRect(x:leading,y:row.lowerBound,width:bounds.width-leading,height:row.upperBound-row.lowerBound).fill()
-        }
-        let paragraph=NSMutableParagraphStyle(); paragraph.lineBreakMode = .byTruncatingTail
-        func text(_ s: String, _ rect: CGRect, _ color: NSColor = muted, _ size: CGFloat=10) {
-            (s as NSString).draw(in:rect,withAttributes:[.font:NSFont.monospacedSystemFont(ofSize:size,weight:.medium),.foregroundColor:color,.paragraphStyle:paragraph])
-        }
-        NSColor(srgbRed:0.10,green:0.11,blue:0.127,alpha:1).setFill(); CGRect(x:0,y:0,width:leading-2,height:bounds.height).fill()
-        NSColor.white.withAlphaComponent(0.06).setFill(); CGRect(x:leading-2,y:0,width:1,height:bounds.height).fill()
-        func header(_ title: String, row: CGFloat, height: CGFloat, color: NSColor, buttons: Bool, dimmed: Bool=false) {
-            let card=headerCard(row:row,height:height)
-            let selected=selectedRows.contains { abs($0.lowerBound-row)<6 }
-            (selected ? accent.withAlphaComponent(0.16) : NSColor.white.withAlphaComponent(0.035)).setFill()
-            NSBezierPath(roundedRect:card,xRadius:6,yRadius:6).fill()
-            if selected { accent.setFill(); NSBezierPath(roundedRect:CGRect(x:card.minX,y:card.minY+6,width:3,height:card.height-12),xRadius:1.5,yRadius:1.5).fill() }
-            let top=headerContentTop(row:row,height:height,buttons:buttons)
-            color.withAlphaComponent(dimmed ? 0.4 : 1).setFill(); NSBezierPath(ovalIn:CGRect(x:card.minX+8,y:top+4.5,width:6,height:6)).fill()
-            let label=NSColor.white.withAlphaComponent(selected ? 1 : dimmed ? 0.4 : 0.8)
-            (title as NSString).draw(in:CGRect(x:card.minX+19,y:top,width:card.width-23,height:15),withAttributes:[.font:NSFont.systemFont(ofSize:11,weight:.semibold),.foregroundColor:label,.paragraphStyle:paragraph])
-        }
-        let videoColor=NSColor(srgbRed:0.20,green:0.77,blue:0.79,alpha:1)
-        if subtitleRowCount > 0 {
-            for (i,language) in project.subtitleLanguages.enumerated() {
-                header(language.rawValue.uppercased()+" · "+language.title,row:subtitleRowY(i),height:40,color:language == .fr ? NSColor(srgbRed:0.48,green:0.43,blue:0.85,alpha:1) : NSColor(srgbRed:0.87,green:0.50,blue:0.34,alpha:1),buttons:true,dimmed:!project.visible(language))
+            let band=CGRect(x:leading,y:row.lowerBound,width:bounds.width-leading,height:row.upperBound-row.lowerBound)
+            if band.intersects(dirtyRect) {
+                NSColor.white.withAlphaComponent(0.04).setFill(); band.fill()
             }
         }
-        for (i,track) in project.tracks.enumerated() { header(track.name,row:subtitleRowY(subtitleRowCount+i),height:40,color:.systemTeal,buttons:true,dimmed:track.isHidden) }
-        header(L("视频")+" 1",row:videoY,height:videoHeight,color:videoColor,buttons:true,dimmed:project.isVideoHidden)
-        for (i,track) in project.layerTracks.enumerated() {
-            header(L("视频")+" \(project.layerTracks.count-i+1)",row:videoRowY(track[0].id),height:videoHeight,color:videoColor,buttons:true,dimmed:track[0].hidden)
+        let paragraph=NSMutableParagraphStyle(); paragraph.lineBreakMode = .byTruncatingTail
+        let mono10=NSFont.monospacedSystemFont(ofSize:10,weight:.medium)
+        let mono11=NSFont.monospacedSystemFont(ofSize:11,weight:.medium)
+        let headerFont=NSFont.systemFont(ofSize:11,weight:.semibold)
+        func text(_ s: String, _ rect: CGRect, _ color: NSColor = muted, _ size: CGFloat=10) {
+            (s as NSString).draw(in:rect,withAttributes:[.font:size == 11 ? mono11 : mono10,.foregroundColor:color,.paragraphStyle:paragraph])
         }
-        for (i,music) in project.music.enumerated() { header(L("音乐")+" \(i+1)",row:musicRect(music).minY,height:32,color:.systemGreen,buttons:false) }
+        if dirtyRect.minX < leading {
+            NSColor(srgbRed:0.10,green:0.11,blue:0.127,alpha:1).setFill(); CGRect(x:0,y:0,width:leading-2,height:bounds.height).fill()
+            NSColor.white.withAlphaComponent(0.06).setFill(); CGRect(x:leading-2,y:0,width:1,height:bounds.height).fill()
+            func header(_ title: String, row: CGFloat, height: CGFloat, color: NSColor, buttons: Bool, dimmed: Bool=false) {
+                let card=headerCard(row:row,height:height)
+                guard card.intersects(dirtyRect) else { return }
+                let selected=selectedRows.contains { abs($0.lowerBound-row)<6 }
+                (selected ? accent.withAlphaComponent(0.16) : NSColor.white.withAlphaComponent(0.035)).setFill()
+                NSBezierPath(roundedRect:card,xRadius:6,yRadius:6).fill()
+                if selected { accent.setFill(); NSBezierPath(roundedRect:CGRect(x:card.minX,y:card.minY+6,width:3,height:card.height-12),xRadius:1.5,yRadius:1.5).fill() }
+                let top=headerContentTop(row:row,height:height,buttons:buttons)
+                color.withAlphaComponent(dimmed ? 0.4 : 1).setFill(); NSBezierPath(ovalIn:CGRect(x:card.minX+8,y:top+4.5,width:6,height:6)).fill()
+                let label=NSColor.white.withAlphaComponent(selected ? 1 : dimmed ? 0.4 : 0.8)
+                (title as NSString).draw(in:CGRect(x:card.minX+19,y:top,width:card.width-23,height:15),withAttributes:[.font:headerFont,.foregroundColor:label,.paragraphStyle:paragraph])
+            }
+            let videoColor=NSColor(srgbRed:0.20,green:0.77,blue:0.79,alpha:1)
+            if subCount > 0 {
+                for (i,language) in subLanguages.enumerated() {
+                    header(language.rawValue.uppercased()+" · "+language.title,row:subtitleRowY(i),height:40,color:language == .fr ? NSColor(srgbRed:0.48,green:0.43,blue:0.85,alpha:1) : NSColor(srgbRed:0.87,green:0.50,blue:0.34,alpha:1),buttons:true,dimmed:!project.visible(language))
+                }
+            }
+            for (i,track) in tracks.enumerated() { header(track.name,row:subtitleRowY(subCount+i),height:40,color:.systemTeal,buttons:true,dimmed:track.isHidden) }
+            header(L("视频")+" 1",row:mainVideoY,height:videoHeight,color:videoColor,buttons:true,dimmed:project.isVideoHidden)
+            for (i,track) in layerTracks.enumerated() {
+                header(L("视频")+" \(layerTracks.count-i+1)",row:baseLayerY+CGFloat(i)*(videoHeight+11),height:videoHeight,color:videoColor,buttons:true,dimmed:track[0].hidden)
+            }
+            for i in musicList.indices { header(L("音乐")+" \(i+1)",row:mainVideoY+videoHeight+11+CGFloat(i)*44,height:32,color:.systemGreen,buttons:false) }
+        }
         let step: Int = pointsPerSecond > 45 ? 1 : (pointsPerSecond > 15 ? 5 : 10)
         let first=max(0,Int((dirtyRect.minX-leading)/pointsPerSecond)/step*step), last=min(Int(project.timelineExtent/1000)+1,Int((dirtyRect.maxX-leading)/pointsPerSecond)+1)
-        if first <= last { for sec in stride(from:first,through:last,by:step) {
-            let px=x(Int64(sec)*1000); NSColor(white:0.23,alpha:1).setFill(); CGRect(x:px,y:28,width:1,height:bounds.height-28).fill()
-            text(String(format:"%02d:%02d",sec/60,sec%60),CGRect(x:px+4,y:8,width:55,height:16))
-        } }
-        // Hidden rows stay on the timeline, dimmed, like hidden video tracks.
-        for cue in project.cues where (cue.trackID != nil || subtitleRowCount > 0) && rect(cue).intersects(dirtyRect) {
-            let r=rect(cue); let visible=project.visible(cue)
-            (cue.trackID != nil ? NSColor.systemTeal.withAlphaComponent(visible ? 1:0.35) : cue.language == .fr ? NSColor(srgbRed:0.35,green:0.31,blue:0.61,alpha:visible ? 1:0.35) : NSColor(srgbRed:0.65,green:0.36,blue:0.24,alpha:visible ? 1:0.35)).setFill()
-            NSBezierPath(roundedRect:r,xRadius:5,yRadius:5).fill()
-            text(cue.text,r.insetBy(dx:7,dy:8),.white.withAlphaComponent(visible ? 1:0.5),11)
-
+        if first <= last {
+            let tickColor=NSColor(white:0.23,alpha:1)
+            var tickRects: [CGRect]=[]
+            tickRects.reserveCapacity((last-first)/step+1)
+            for sec in stride(from:first,through:last,by:step) {
+                let px=x(Int64(sec)*1000)
+                tickRects.append(CGRect(x:px,y:28,width:1,height:bounds.height-28))
+            }
+            tickColor.setFill()
+            if let cg=NSGraphicsContext.current?.cgContext { cg.fill(tickRects) }
+            if dirtyRect.minY < 26 {
+                for sec in stride(from:first,through:last,by:step) {
+                    let px=x(Int64(sec)*1000)
+                    text(String(format:"%02d:%02d",sec/60,sec%60),CGRect(x:px+4,y:8,width:55,height:16))
+                }
+            }
         }
-        for p in project.renderPlacements {
-            let videoY=videoRowY(p.clip.id)
+        // Hidden rows stay on the timeline, dimmed, like hidden video tracks.
+        let frColor=NSColor(srgbRed:0.35,green:0.31,blue:0.61,alpha:1)
+        let frDimColor=NSColor(srgbRed:0.35,green:0.31,blue:0.61,alpha:0.35)
+        let otherColor=NSColor(srgbRed:0.65,green:0.36,blue:0.24,alpha:1)
+        let otherDimColor=NSColor(srgbRed:0.65,green:0.36,blue:0.24,alpha:0.35)
+        let tealDimColor=NSColor.systemTeal.withAlphaComponent(0.35)
+        let dimWhite=NSColor.white.withAlphaComponent(0.5)
+        for cue in project.cues where cue.trackID != nil || subCount > 0 {
+            let r=cueRect(cue)
+            guard r.intersects(dirtyRect) else { continue }
+            let visible=cueVisible(cue)
+            (cue.trackID != nil ? (visible ? NSColor.systemTeal : tealDimColor) : cue.language == .fr ? (visible ? frColor : frDimColor) : (visible ? otherColor : otherDimColor)).setFill()
+            NSBezierPath(roundedRect:r,xRadius:5,yRadius:5).fill()
+            text(cue.text,r.insetBy(dx:7,dy:8),visible ? .white : dimWhite,11)
+        }
+        let clipBgColor=NSColor(srgbRed:0.02,green:0.29,blue:0.31,alpha:1)
+        let waveBgColor=NSColor(srgbRed:0.02,green:0.36,blue:0.38,alpha:1)
+        let waveBarColor=NSColor(srgbRed:0.20,green:0.77,blue:0.79,alpha:1)
+        let cgContext=NSGraphicsContext.current?.cgContext
+        for p in renderPlacements {
+            let videoY=rowYForClip(p.clip.id)
             let r=CGRect(x:x(p.start),y:videoY,width:max(2,x(p.end)-x(p.start)),height:videoHeight)
             guard r.intersects(dirtyRect) else { continue }
             NSGraphicsContext.saveGraphicsState()
             NSBezierPath(roundedRect:r.insetBy(dx:1,dy:0),xRadius:4,yRadius:4).addClip()
-            NSColor(srgbRed:0.02,green:0.29,blue:0.31,alpha:1).setFill(); r.fill()
+            clipBgColor.setFill(); r.fill()
             if let images=pictureOverride.map({ [$0] }) ?? clipThumbnails[p.clip.id],!images.isEmpty {
+                let fallbackImage=images.first(where:{ $0 != nil }) ?? nil
                 NSGraphicsContext.saveGraphicsState(); NSBezierPath(rect:r).addClip()
-                let first=max(0,Int((dirtyRect.minX-r.minX)/90)),last=min(Int(r.width/90),Int((dirtyRect.maxX-r.minX)/90))
-                if first<=last { for i in first...last {
+                let firstTile=max(0,Int((dirtyRect.minX-r.minX)/90)),lastTile=min(Int(r.width/90),Int((dirtyRect.maxX-r.minX)/90))
+                if firstTile<=lastTile { for i in firstTile...lastTile {
                     let ratio=min(0.999,(CGFloat(i)*90+45)/max(1,r.width))
                     let index=min(images.count-1,Int(ratio*CGFloat(images.count)))
-                    guard let image=images[index] ?? images.compactMap({$0}).first else { continue }
+                    guard let image=images[index] ?? fallbackImage else { continue }
                     let tile=CGRect(x:r.minX+CGFloat(i)*90,y:videoY+19,width:89,height:40)
                     // Fill each tile without stretching portrait footage.
                     let scale=max(tile.width/image.size.width,tile.height/image.size.height)
@@ -686,21 +818,29 @@ final class TimelineView: NSView {
                 } }
                 NSGraphicsContext.restoreGraphicsState()
             }
-            let title=URL(fileURLWithPath:p.clip.path).lastPathComponent+"  "+SRT.timestamp(p.clip.duration).replacingOccurrences(of:",",with:".")
+            let title=URL(fileURLWithPath:p.clip.path).lastPathComponent+"  "+SRT.timestamp(p.clip.duration).replacingOccurrences(of:",",with:".")+(p.clip.hasSpeedChange ? "  ⏩ "+p.clip.speedDescription : "")
             text(title,CGRect(x:r.minX+5,y:videoY+2,width:max(1,r.width-10),height:16),.white,10)
             let wave=CGRect(x:r.minX,y:videoY+60,width:r.width,height:16)
-            NSColor(srgbRed:0.02,green:0.36,blue:0.38,alpha:1).setFill(); wave.fill()
-            NSColor(srgbRed:0.20,green:0.77,blue:0.79,alpha:1).setFill()
+            waveBgColor.setFill(); wave.fill()
+            waveBarColor.setFill()
             CGRect(x:wave.minX,y:wave.midY,width:wave.width,height:0.5).fill()
             if let peaks=clipWaveforms[p.clip.id],!peaks.isEmpty {
                 let start=max(0,Int((dirtyRect.minX-r.minX)/2)),end=min(Int(ceil(r.width/2)),Int(ceil((dirtyRect.maxX-r.minX)/2)))
-                if start<end { for bar in start..<end {
-                    let lo=min(peaks.count-1,Int(CGFloat(bar*2)/r.width*CGFloat(peaks.count)))
-                    let hi=min(peaks.count,max(lo+1,Int(CGFloat(bar*2+2)/r.width*CGFloat(peaks.count))))
-                    let amplitude=CGFloat(peaks[lo..<hi].max() ?? 0)
-                    let height=max(0.5,min(14,sqrt(amplitude)*14))
-                    CGRect(x:r.minX+CGFloat(bar*2),y:wave.midY-height/2,width:1,height:height).fill()
-                } }
+                if start<end {
+                    let peakCount=peaks.count
+                    let invWidth=CGFloat(peakCount)/max(1,r.width)
+                    var bars: [CGRect]=[]
+                    bars.reserveCapacity(end-start)
+                    for bar in start..<end {
+                        let lo=min(peakCount-1,Int(CGFloat(bar*2)*invWidth))
+                        let hi=min(peakCount,max(lo+1,Int(CGFloat(bar*2+2)*invWidth)))
+                        var maxAmp: Float=0
+                        for idx in lo..<hi { let v=peaks[idx]; if v>maxAmp { maxAmp=v } }
+                        let height=max(0.5,min(14,sqrt(CGFloat(maxAmp))*14))
+                        bars.append(CGRect(x:r.minX+CGFloat(bar*2),y:wave.midY-height/2,width:1,height:height))
+                    }
+                    cgContext?.fill(bars)
+                }
             }
             if p.clip.transition>0 {
                 let transition=CGRect(x:r.minX,y:videoY,width:CGFloat(p.clip.transition)/1000*pointsPerSecond,height:videoHeight)
@@ -709,11 +849,13 @@ final class TimelineView: NSView {
             }
             NSGraphicsContext.restoreGraphicsState()
         }
-        let dropRect=CGRect(x:leading,y:newLayerY,width:max(10,bounds.width-leading),height:48)
-        NSColor.systemTeal.withAlphaComponent(layerDropTime == nil ? 0.07 : 0.25).setFill(); dropRect.fill()
-        text(L("拖动视频到此处新建视频轨道"),dropRect.insetBy(dx:12,dy:14),accent)
+        let dropRect=CGRect(x:leading,y:bottomNewLayerY,width:max(10,bounds.width-leading),height:48)
+        if dropRect.intersects(dirtyRect) {
+            NSColor.systemTeal.withAlphaComponent(layerDropTime == nil ? 0.07 : 0.25).setFill(); dropRect.fill()
+            text(L("拖动视频到此处新建视频轨道"),dropRect.insetBy(dx:12,dy:14),accent)
+        }
         if let time=layerDropTime {
-            let row=dropTrackID.flatMap{ id in project.layers.first{$0.trackIdentifier == id} }.map{videoRowY($0.id)} ?? newLayerY
+            let row=dropTrackID.flatMap{ id in project.layers.first{$0.trackIdentifier == id} }.map{rowYForClip($0.id)} ?? bottomNewLayerY
             accent.setFill(); CGRect(x:x(time)-2,y:row,width:4,height:videoHeight).fill()
         }
         if let ghost=transferGhost {
@@ -722,39 +864,54 @@ final class TimelineView: NSView {
             let border=NSBezierPath(rect:ghost.insetBy(dx:1,dy:1)); border.lineWidth=2; border.stroke()
         }
         // Dark seams distinguish actual cuts from individual thumbnail tiles.
-        for p in project.renderPlacements {
-            let videoY=videoRowY(p.clip.id)
+        var seamRects: [CGRect]=[]
+        for p in renderPlacements {
+            let videoY=rowYForClip(p.clip.id)
             let r=CGRect(x:x(p.start),y:videoY,width:max(2,x(p.end)-x(p.start)),height:videoHeight)
             guard r.insetBy(dx:-2,dy:-1).intersects(dirtyRect) else { continue }
+            seamRects.append(CGRect(x:r.minX-1,y:r.minY,width:2,height:r.height))
+            seamRects.append(CGRect(x:r.maxX-1,y:r.minY,width:2,height:r.height))
+        }
+        if !seamRects.isEmpty {
             NSColor(white:0.08,alpha:1).setFill()
-            for px in [r.minX,r.maxX] { CGRect(x:px-1,y:r.minY,width:2,height:r.height).fill() }
+            cgContext?.fill(seamRects)
         }
         // Selection is drawn last so adjoining clips cannot obscure its outline.
-        if let p=project.renderPlacements.first(where:{$0.clip.id == selectedClip}) {
-            let videoY=videoRowY(p.clip.id)
+        if let p=selectedPlacement {
+            let videoY=rowYForClip(p.clip.id)
             let r=CGRect(x:x(p.start),y:videoY,width:max(2,x(p.end)-x(p.start)),height:videoHeight)
-            NSColor.white.setStroke()
-            let border=NSBezierPath(roundedRect:r.insetBy(dx:1,dy:1),xRadius:4,yRadius:4)
-            border.lineWidth=2; border.stroke()
-            NSColor.white.setFill()
-            for px in [r.minX+1,r.maxX-3] { CGRect(x:px,y:r.midY-8,width:2,height:16).fill() }
-        }
-        // Draw selection after all clips so adjacent clips cannot cover its handles.
-        if let cue=project.cues.first(where:{$0.id == selected && project.visible($0)}) {
-            let r=rect(cue)
-            NSColor.white.setStroke()
-            let border=NSBezierPath(roundedRect:r.insetBy(dx:-1,dy:-1),xRadius:4,yRadius:4)
-            border.lineWidth=2; border.stroke()
-            for left in [true,false] where !project.isLocked(cue) {
-                let handle=edgeHandle(cue,left:left)
-                NSColor.white.setFill(); NSBezierPath(roundedRect:handle,xRadius:3,yRadius:3).fill()
-                NSColor.black.withAlphaComponent(0.65).setFill()
-                CGRect(x:handle.midX-1,y:handle.midY-6,width:2,height:12).fill()
+            if r.insetBy(dx:-2,dy:-2).intersects(dirtyRect) {
+                NSColor.white.setStroke()
+                let border=NSBezierPath(roundedRect:r.insetBy(dx:1,dy:1),xRadius:4,yRadius:4)
+                border.lineWidth=2; border.stroke()
+                NSColor.white.setFill()
+                for px in [r.minX+1,r.maxX-3] { CGRect(x:px,y:r.midY-8,width:2,height:16).fill() }
             }
         }
-        for music in project.music {
-            let r=musicRect(music)
+        // Draw selection after all clips so adjacent clips cannot cover its handles.
+        if let cue=selectedCue {
+            let r=cueRect(cue)
+            if r.insetBy(dx:-8,dy:-4).intersects(dirtyRect) {
+                NSColor.white.setStroke()
+                let border=NSBezierPath(roundedRect:r.insetBy(dx:-1,dy:-1),xRadius:4,yRadius:4)
+                border.lineWidth=2; border.stroke()
+                if !project.isLocked(cue) {
+                    for left in [true,false] {
+                        let handle=CGRect(x:(left ? r.minX : r.maxX)-5,y:r.minY-2,width:10,height:r.height+4)
+                        NSColor.white.setFill(); NSBezierPath(roundedRect:handle,xRadius:3,yRadius:3).fill()
+                        NSColor.black.withAlphaComponent(0.65).setFill()
+                        CGRect(x:handle.midX-1,y:handle.midY-6,width:2,height:12).fill()
+                    }
+                }
+            }
+        }
+        for (index,music) in musicList.enumerated() {
+            let r=CGRect(x:x(music.start),y:mainVideoY+videoHeight+11+CGFloat(index)*44,width:max(2,x(music.start+music.duration)-x(music.start)),height:32)
+            guard r.intersects(dirtyRect) else { continue }
             NSColor.systemGreen.withAlphaComponent(0.55).setFill(); NSBezierPath(roundedRect:r,xRadius:4,yRadius:4).fill()
+            if let peaks=musicWaveforms[music.path],!peaks.isEmpty,music.sourceDuration>0 {
+                drawMusicWaveform(peaks,music:music,in:r,dirty:dirtyRect)
+            } else { requestMusicWaveform?(music) }
             text(URL(fileURLWithPath:music.path).lastPathComponent,r.insetBy(dx:7,dy:7),.white,11)
             if music.id == selectedMusic { NSColor.white.setStroke(); let border=NSBezierPath(rect:r.insetBy(dx:1,dy:1)); border.lineWidth=2; border.stroke() }
         }
@@ -762,15 +919,33 @@ final class TimelineView: NSView {
             let placements=project.placements
             let time=index<placements.count ? placements[index].start : (placements.last?.end ?? 0)
             let px=x(time); accent.setFill()
-            CGRect(x:px-2,y:videoY-6,width:4,height:videoHeight+12).fill()
-            CGRect(x:px-6,y:videoY-6,width:12,height:4).fill()
+            CGRect(x:px-2,y:mainVideoY-6,width:4,height:videoHeight+12).fill()
+            CGRect(x:px-6,y:mainVideoY-6,width:12,height:4).fill()
         }
         if fileDropHighlighted {
             accent.withAlphaComponent(0.12).setFill(); visibleRect.fill()
             accent.setStroke(); let border=NSBezierPath(roundedRect:visibleRect.insetBy(dx:2,dy:2),xRadius:6,yRadius:6); border.lineWidth=2; border.stroke()
         }
-        let px=x(current); accent.setFill(); CGRect(x:px,y:29,width:1.5,height:bounds.height-29).fill()
-        let head=NSBezierPath(); head.move(to:CGPoint(x:px-5,y:25)); head.line(to:CGPoint(x:px+5,y:25)); head.line(to:CGPoint(x:px,y:33)); head.close(); head.fill()
+    }
+    /// Mirrored bars for the used source range [sourceStart, sourceEnd), one bar per 2 pt, scaled by volume
+    /// (with a floor so quiet music stays visible).
+    private func drawMusicWaveform(_ peaks: [Float],music: BackgroundMusic,in r: CGRect,dirty: CGRect) {
+        let start=max(0,Int((dirty.minX-r.minX)/2)),end=min(Int(ceil(r.width/2)),Int(ceil((dirty.maxX-r.minX)/2)))
+        guard start<end,music.duration>0 else { return }
+        let perMs=Double(peaks.count)/Double(music.sourceDuration)
+        let msPerBar=Double(music.duration)/Double(max(1,r.width/2))
+        let maxHeight=(r.height-6)*CGFloat(0.35+0.65*min(1,max(0,music.volume)))
+        var bars: [CGRect]=[]; bars.reserveCapacity(end-start)
+        for bar in start..<end {
+            let a=Double(music.sourceStart)+Double(bar)*msPerBar
+            let lo=min(peaks.count-1,max(0,Int(a*perMs))),hi=min(peaks.count,max(lo+1,Int((a+msPerBar)*perMs)))
+            var amp: Float=0
+            for i in lo..<hi where peaks[i]>amp { amp=peaks[i] }
+            let height=max(0.5,min(maxHeight,sqrt(CGFloat(amp))*maxHeight))
+            bars.append(CGRect(x:r.minX+CGFloat(bar*2),y:r.midY-height/2,width:1,height:height))
+        }
+        NSColor.white.withAlphaComponent(0.45).setFill()
+        NSGraphicsContext.current?.cgContext.fill(bars)
     }
     /// Clicking a track name selects that row's clip at the playhead, or its first clip.
     func selectRow(at y: CGFloat) {
@@ -851,9 +1026,10 @@ final class TimelineView: NSView {
         if let (original,origin,mode)=layerDrag {
             let delta=Int64((p.x-origin)/pointsPerSecond*1000); var value=original
             if mode == -1 {
-                let change=max(-min(original.start,original.clip.sourceStart),min(original.clip.duration-1,delta))
-                value.start+=change; value.clip.sourceStart+=change
-            } else { value.clip.sourceEnd=max(original.clip.sourceStart+1,min(original.clip.sourceDuration,original.clip.sourceEnd+delta)) }
+                // Speed-aware: the drag distance is timeline time, the trim is in source time.
+                let (clip,change)=original.clip.movingStart(by:max(-original.start,delta))
+                value.clip=clip; value.start=max(0,original.start+change)
+            } else { value.clip=original.clip.movingEnd(by:delta) }
             if let next=try? project.replacingLayer(value) {
                 pendingLayerMove=value
                 if value.trackIdentifier == original.trackIdentifier { project=next }
@@ -865,8 +1041,7 @@ final class TimelineView: NSView {
             let delta=Int64((p.x-origin)/pointsPerSecond*1000)
             var clips=project.clips
             guard let i=clips.firstIndex(where:{$0.id == original.id}) else { return }
-            if mode == -1 { clips[i].sourceStart=max(0,min(original.sourceEnd-1,original.sourceStart+delta)) }
-            else { clips[i].sourceEnd=min(original.sourceDuration,max(original.sourceStart+1,original.sourceEnd+delta)) }
+            clips[i]=mode == -1 ? original.movingStart(by:delta).0 : original.movingEnd(by:delta)
             if let next=try? project.replacingClips(clips) { project=next; needsDisplay=true }
             return
         }

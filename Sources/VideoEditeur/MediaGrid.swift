@@ -6,13 +6,13 @@ let mediaClipDragType=NSPasteboard.PasteboardType("local.videoediteur.media-clip
 
 final class MediaCard: NSButton, NSDraggingSource {
     override var isFlipped: Bool { false }
-    var thumbnail: NSImage? { didSet { needsDisplay=true } }
+    var thumbnail: NSImage? { didSet { if thumbnail !== oldValue { needsDisplay=true } } }
     var fileURL: URL?
     var isAdded=true
     var filename=""
     var duration=""
     var isMusic=false
-    var picked=false { didSet { needsDisplay=true } }
+    var picked=false { didSet { if picked != oldValue { needsDisplay=true } } }
     var doubleClick: (()->Void)?
     func draggingSession(_ session: NSDraggingSession, sourceOperationMaskFor context: NSDraggingContext) -> NSDragOperation { context == .withinApplication ? .copy : [] }
     override func mouseDown(with event: NSEvent) {
@@ -115,6 +115,21 @@ final class MediaGridView: NSView {
         frame=CGRect(x:0,y:0,width:width,height:max(minimumHeight,CGFloat((cards.count+columns-1)/columns)*(cardHeight+10)))
     }
 }
+enum MediaGridSignature: Equatable {
+    struct ProjectItem: Equatable {
+        let id: UUID
+        let path: String
+        let duration: Int64
+        let isMusic: Bool
+    }
+    struct LocalItem: Equatable {
+        let path: String
+        let duration: Int64
+        let isAdded: Bool
+    }
+    case project(items: [ProjectItem], busy: Bool)
+    case local(items: [LocalItem], message: String, busy: Bool)
+}
 extension EditorController {
     @objc func mediaSearchChanged(_ sender: NSSearchField) { refreshMediaGrid() }
     @objc func mediaCardClicked(_ sender: MediaCard) {
@@ -127,17 +142,24 @@ extension EditorController {
         for card in mediaGrid.cards { card.picked=card.identifier?.rawValue == (card.isMusic ? selectedMusic : selectedClip)?.uuidString }
     }
     func refreshMediaGrid() {
+        guard showsGrid else { return }
         if showsLocalLibrary { refreshLocalLibraryGrid(); return }
+        let query=mediaSearch.stringValue.trimmingCharacters(in:.whitespacesAndNewlines)
+        let entries=project.allClips.map { MediaGridSignature.ProjectItem(id:$0.id,path:$0.path,duration:$0.duration,isMusic:false) } + project.music.map { MediaGridSignature.ProjectItem(id:$0.id,path:$0.path,duration:$0.duration,isMusic:true) }
+        let filtered=entries.filter { query.isEmpty || URL(fileURLWithPath:$0.path).lastPathComponent.localizedCaseInsensitiveContains(query) }
+        let signature=MediaGridSignature.project(items:filtered,busy:busy)
+        if mediaGridSignature == signature {
+            updateMediaGridSelection()
+            return
+        }
+        mediaGridSignature=signature
         for view in mediaGrid.subviews { view.removeFromSuperview() }
         mediaGrid.cards=[]
-        let query=mediaSearch.stringValue.trimmingCharacters(in:.whitespacesAndNewlines)
-        let entries=project.allClips.map { ($0.id,$0.path,$0.duration,false) } + project.music.map { ($0.id,$0.path,$0.duration,true) }
-        for (id,path,duration,music) in entries {
-            let name=URL(fileURLWithPath:path).lastPathComponent
-            guard query.isEmpty || name.localizedCaseInsensitiveContains(query) else { continue }
-            let card=MediaCard(); card.filename=name; card.duration=String(format:"%02lld:%02lld",duration/60000,(duration/1000)%60)
-            card.isMusic=music; card.identifier=NSUserInterfaceItemIdentifier(id.uuidString)
-            card.thumbnail=timeline.clipThumbnails[id]?.compactMap{$0}.first
+        for item in filtered {
+            let name=URL(fileURLWithPath:item.path).lastPathComponent
+            let card=MediaCard(); card.filename=name; card.duration=String(format:"%02lld:%02lld",item.duration/60000,(item.duration/1000)%60)
+            card.isMusic=item.isMusic; card.identifier=NSUserInterfaceItemIdentifier(item.id.uuidString)
+            card.thumbnail=timeline.clipThumbnails[item.id]?.first(where:{ $0 != nil }) ?? nil
             card.title=name; card.setAccessibilityLabel(name+", "+card.duration); card.toolTip=name
             card.isBordered=false; card.target=self; card.action=#selector(mediaCardClicked(_:)); card.isEnabled = !busy
             card.doubleClick={[weak self] in self?.editSelectedVideo()}

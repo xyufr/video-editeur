@@ -173,7 +173,22 @@ public struct Project: Codable, Equatable {
     public var displayedCues: [Cue] {
         cues.filter { visible($0) }.sorted { $0.start == $1.start ? $0.language.rawValue < $1.language.rawValue : $0.start < $1.start }
     }
-    public func active(at ms: Int64) -> [Cue] { displayedCues.filter { $0.start <= ms && ms < $0.end } }
+    public func active(at ms: Int64) -> [Cue] {
+        let hiddenTrackIDs: Set<UUID> = tracks.isEmpty ? [] : Set(tracks.compactMap { $0.isHidden ? $0.id : nil })
+        var result: [Cue] = []
+        for cue in cues where cue.start <= ms && ms < cue.end {
+            if let trackID = cue.trackID {
+                if hiddenTrackIDs.contains(trackID) { continue }
+            } else if !visible(cue.language) {
+                continue
+            }
+            result.append(cue)
+        }
+        if result.count > 1 {
+            result.sort { $0.start == $1.start ? $0.language.rawValue < $1.language.rawValue : $0.start < $1.start }
+        }
+        return result
+    }
     public func allowedRange(for cue: Cue) -> ClosedRange<Int64> {
         let others = cues.filter { sameTrack($0,cue) && $0.id != cue.id }
         let lower = others.filter { $0.start < cue.start }.map(\.end).max() ?? 0
@@ -217,21 +232,45 @@ public struct Project: Codable, Equatable {
         try validateClips()
         try validateLayers()
         guard version == 1 else { throw SubtitleError.invalid(L("不支持的工程版本：{0}", [String(describing: version)])) }
-        guard duration >= 0, Set(cues.map(\.id)).count == cues.count else { throw SubtitleError.invalid(L("工程时间或字幕 ID 无效")) }
-        guard Set(tracks.map(\.id)).count == tracks.count,
-              cues.allSatisfy({ c in c.trackID == nil || tracks.contains(where:{$0.id == c.trackID}) }) else { throw SubtitleError.invalid(L("文字轨道 ID 无效")) }
-        let groups=Language.allCases.map { lang in cues.filter{$0.trackID == nil && $0.language == lang} } + tracks.map { track in cues.filter{$0.trackID == track.id} }
-        for group in groups {
+        guard duration >= 0 else { throw SubtitleError.invalid(L("工程时间或字幕 ID 无效")) }
+        let trackList = tracks
+        var trackStyles: [UUID: SubtitleStyle] = Dictionary(minimumCapacity: trackList.count)
+        for track in trackList {
+            if trackStyles.updateValue(track.style, forKey: track.id) != nil {
+                throw SubtitleError.invalid(L("文字轨道 ID 无效"))
+            }
+        }
+        var seenCueIDs: Set<UUID> = Set(minimumCapacity: cues.count)
+        var languageGroups: [Language: [Cue]] = [:]
+        var trackGroups: [UUID: [Cue]] = [:]
+        for cue in cues {
+            guard seenCueIDs.insert(cue.id).inserted else { throw SubtitleError.invalid(L("工程时间或字幕 ID 无效")) }
+            if let trackID = cue.trackID {
+                guard trackStyles[trackID] != nil else { throw SubtitleError.invalid(L("文字轨道 ID 无效")) }
+                trackGroups[trackID, default: []].append(cue)
+            } else {
+                languageGroups[cue.language, default: []].append(cue)
+            }
+        }
+        func validateGroup(_ group: [Cue], defaultStyle: SubtitleStyle) throws {
             var last: Int64 = 0
-            for cue in group.sorted(by: { $0.start < $1.start }) {
+            let ordered = group.count > 1 ? group.sorted(by: { $0.start < $1.start }) : group
+            for cue in ordered {
                 guard cue.start >= last, cue.end > cue.start, cue.end <= duration, !cue.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
                     throw SubtitleError.invalid(L("字幕时间重叠、越界或内容为空"))
                 }
-                let s = style(for: cue)
+                let s = cue.style ?? defaultStyle
                 guard s.size.isFinite, (8...200).contains(s.size), s.x.isFinite, s.y.isFinite, (0...1).contains(s.x), (0...1).contains(s.y), s.outlineWidth.isFinite, (0...10).contains(s.outlineWidth) else { throw SubtitleError.invalid(L("字幕样式数值无效")) }
                 if let width=s.width, !width.isFinite || !(0.1...1).contains(width) { throw SubtitleError.invalid(L("字幕宽度须在 10% 到 100% 之间")) }
                 last = cue.end
             }
+        }
+        for (language, group) in languageGroups {
+            let defaultStyle = language == .fr ? frenchStyle : (language == .en ? englishStyle ?? .standard(.en) : chineseStyle)
+            try validateGroup(group, defaultStyle: defaultStyle)
+        }
+        for (trackID, group) in trackGroups {
+            try validateGroup(group, defaultStyle: trackStyles[trackID]!)
         }
     }
     public static func read(_ url: URL) throws -> Self {

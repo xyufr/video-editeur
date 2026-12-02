@@ -11,7 +11,10 @@ extension RGBA {
 /// Both preview and export draw in bottom-left video coordinates with this renderer.
 enum SubtitleRenderer {
     static func box(cue: Cue, project: Project, size: CGSize) -> (NSAttributedString, CGRect, CGFloat) {
-        let s = project.style(for: cue), scale = size.height / 1080
+        box(cue: cue, style: project.style(for: cue), size: size)
+    }
+    static func box(cue: Cue, style s: SubtitleStyle, size: CGSize) -> (NSAttributedString, CGRect, CGFloat) {
+        let scale = size.height / 1080
         let font = NSFont(name: s.font, size: s.size*scale) ?? NSFont.systemFont(ofSize: s.size*scale, weight: .semibold)
         let paragraph = NSMutableParagraphStyle(); paragraph.alignment = s.textAlignment == .left ? .left : (s.textAlignment == .right ? .right : .center); paragraph.lineBreakMode = .byWordWrapping
         var attributes: [NSAttributedString.Key:Any] = [.font:font,.foregroundColor:s.color.ns,.paragraphStyle:paragraph,
@@ -33,28 +36,42 @@ enum SubtitleRenderer {
     }
     /// The edit box controls wrapping; the background hugs the rendered text.
     static func backgroundRect(text: NSAttributedString, rect: CGRect, pad: CGFloat) -> CGRect {
-        let measured=NSMutableAttributedString(attributedString:text)
         let paragraph=(text.attribute(.paragraphStyle,at:0,effectiveRange:nil) as? NSParagraphStyle)?.mutableCopy() as? NSMutableParagraphStyle ?? NSMutableParagraphStyle()
         let alignment=paragraph.alignment
-        paragraph.alignment = .left
-        measured.addAttribute(.paragraphStyle,value:paragraph,range:NSRange(location:0,length:measured.length))
-        let bounds=measured.boundingRect(with:rect.insetBy(dx:pad,dy:pad*0.6).size,options:[.usesLineFragmentOrigin,.usesFontLeading])
+        let bounds: CGRect
+        if alignment == .left {
+            bounds=text.boundingRect(with:rect.insetBy(dx:pad,dy:pad*0.6).size,options:[.usesLineFragmentOrigin,.usesFontLeading])
+        } else {
+            let measured=NSMutableAttributedString(attributedString:text)
+            paragraph.alignment = .left
+            measured.addAttribute(.paragraphStyle,value:paragraph,range:NSRange(location:0,length:measured.length))
+            bounds=measured.boundingRect(with:rect.insetBy(dx:pad,dy:pad*0.6).size,options:[.usesLineFragmentOrigin,.usesFontLeading])
+        }
         let width=min(rect.width,ceil(bounds.width)+pad*2)
         let x=alignment == .left ? rect.minX : (alignment == .right ? rect.maxX-width : rect.midX-width/2)
         return CGRect(x:x,y:rect.minY,width:width,height:rect.height)
     }
     @discardableResult static func draw(project: Project, at ms: Int64, size: CGSize, context: CGContext) -> [(UUID,CGRect)] {
+        draw(cues: project.active(at: ms), project: project, size: size, context: context)
+    }
+    @discardableResult static func draw(cues: [Cue], project: Project, size: CGSize, context: CGContext) -> [(UUID,CGRect)] {
+        guard !cues.isEmpty else { return [] }
         var hit: [(UUID,CGRect)] = []
+        hit.reserveCapacity(cues.count)
         context.saveGState()
         let graphics = NSGraphicsContext(cgContext: context, flipped: false)
         NSGraphicsContext.saveGraphicsState(); NSGraphicsContext.current=graphics
-        for cue in project.active(at: ms) {
-            let (text, rect, pad) = box(cue:cue,project:project,size:size)
-            project.style(for:cue).background.ns.setFill()
-            NSBezierPath(roundedRect:backgroundRect(text:text,rect:rect,pad:pad),xRadius:6*size.height/1080,yRadius:6*size.height/1080).fill()
+        let cornerRadius = 6*size.height/1080
+        for cue in cues {
+            let style = project.style(for: cue)
+            let (text, rect, pad) = box(cue:cue,style:style,size:size)
+            if style.background.a > 0 {
+                style.background.ns.setFill()
+                NSBezierPath(roundedRect:backgroundRect(text:text,rect:rect,pad:pad),xRadius:cornerRadius,yRadius:cornerRadius).fill()
+            }
             let textRect=rect.insetBy(dx:pad,dy:pad*0.6)
             text.draw(with:textRect,options:[.usesLineFragmentOrigin,.usesFontLeading])
-            if project.style(for:cue).enhancesReadability {
+            if style.enhancesReadability {
                 // Paint the fill last so outlines never swallow thin/small glyphs.
                 let fill=NSMutableAttributedString(attributedString:text)
                 let range=NSRange(location:0,length:fill.length)
@@ -79,7 +96,7 @@ final class VideoExporter {
         var rates: [String:Double]=[:]
         func rate(_ path: String) -> Double {
             if let known=rates[path] { return known }
-            let value=Double(AVURLAsset(url:URL(fileURLWithPath:path)).tracks(withMediaType:.video).first?.estimatedDataRate ?? 0)
+            let value=(try? MediaProbe(path).estimatedDataRate) ?? 0
             rates[path]=value; return value
         }
         let spans=project.renderPlacements.map { (start:$0.start,end:project.visibleEnd(of:$0),rate:rate($0.clip.path)) }
@@ -104,49 +121,58 @@ final class VideoExporter {
         let reader=try AVAssetReader(asset:asset), writer=try AVAssetWriter(outputURL:temporary,fileType:cover == nil ? .mp4 : .m4v)
         lock.lock(); self.reader=reader; self.writer=writer; lock.unlock()
         defer { lock.lock(); self.reader=nil; self.writer=nil; lock.unlock() }
-        let output=AVAssetReaderVideoCompositionOutput(videoTracks:asset.tracks(withMediaType:.video),videoSettings:[kCVPixelBufferPixelFormatTypeKey as String:color == .sdr ? kCVPixelFormatType_32BGRA : kCVPixelFormatType_420YpCbCr10BiPlanarVideoRange]); output.videoComposition=composition
+        let output=AVAssetReaderVideoCompositionOutput(videoTracks:asset.tracks(withMediaType:.video),videoSettings:[kCVPixelBufferPixelFormatTypeKey as String:color == .sdr ? kCVPixelFormatType_32BGRA : kCVPixelFormatType_420YpCbCr10BiPlanarVideoRange]); output.videoComposition=composition; output.alwaysCopiesSampleData=false
         let settings: [String:Any]=[AVVideoCodecKey:color == .sdr ? AVVideoCodecType.h264 : AVVideoCodecType.hevc,AVVideoWidthKey:Int(size.width),AVVideoHeightKey:Int(size.height),AVVideoColorPropertiesKey:color.properties,AVVideoCompressionPropertiesKey:Self.compression(bitRate:Self.videoBitRate(project:project,size:size,color:color),color:color,stillPicture:project.cover?.replacementImagePath != nil)]
         guard writer.canApply(outputSettings:settings,forMediaType:.video) else { throw SubtitleError.invalid(L("此 Mac 不支持所选视频编码格式，请选择 SDR 或更换设备")) }
-        let input=AVAssetWriterInput(mediaType:.video,outputSettings:settings)
+        let input=AVAssetWriterInput(mediaType:.video,outputSettings:settings); input.expectsMediaDataInRealTime=false
         guard reader.canAdd(output),writer.canAdd(input) else { throw SubtitleError.invalid(L("视频编码设置不受支持")) }
         reader.add(output); writer.add(input)
         if let cover { writer.metadata=[CoverArt.metadata(cover)] }
         var audioOutput: AVAssetReaderAudioMixOutput?, audioInput: AVAssetWriterInput?
         if !asset.tracks(withMediaType:.audio).isEmpty {
-            let ao=AVAssetReaderAudioMixOutput(audioTracks:asset.tracks(withMediaType:.audio),audioSettings:[AVFormatIDKey:kAudioFormatLinearPCM,AVSampleRateKey:48000,AVNumberOfChannelsKey:2]); ao.audioMix=edited.audio
-            let ai=AVAssetWriterInput(mediaType:.audio,outputSettings:[AVFormatIDKey:kAudioFormatMPEG4AAC,AVSampleRateKey:48000,AVNumberOfChannelsKey:2,AVEncoderBitRateKey:192000])
+            let ao=AVAssetReaderAudioMixOutput(audioTracks:asset.tracks(withMediaType:.audio),audioSettings:[AVFormatIDKey:kAudioFormatLinearPCM,AVSampleRateKey:48000,AVNumberOfChannelsKey:2]); ao.audioMix=edited.audio; ao.alwaysCopiesSampleData=false
+            let ai=AVAssetWriterInput(mediaType:.audio,outputSettings:[AVFormatIDKey:kAudioFormatMPEG4AAC,AVSampleRateKey:48000,AVNumberOfChannelsKey:2,AVEncoderBitRateKey:192000]); ai.expectsMediaDataInRealTime=false
             guard reader.canAdd(ao),writer.canAdd(ai) else { throw SubtitleError.invalid(L("音频编码设置不受支持")) }
             reader.add(ao); writer.add(ai); audioOutput=ao; audioInput=ai
         }
         guard !isCancelled else { throw SubtitleError.invalid(L("导出已取消")) }
         guard writer.startWriting(),reader.startReading() else { throw writer.error ?? reader.error ?? SubtitleError.invalid(L("无法开始导出")) }
         writer.startSession(atSourceTime:.zero)
-        let group=DispatchGroup(), queue=DispatchQueue(label:"studio.export.media")
+        let group=DispatchGroup()
+        let videoQueue=DispatchQueue(label:"studio.export.video")
+        let audioQueue=DispatchQueue(label:"studio.export.audio")
         let duration=max(0.001,CMTimeGetSeconds(asset.duration))
+        let errorLock=NSLock()
         var pipelineError: Error?
-        func pump(_ input: AVAssetWriterInput, _ output: AVAssetReaderOutput, isVideo: Bool) {
+        func getPipelineError() -> Error? { errorLock.lock(); defer { errorLock.unlock() }; return pipelineError }
+        func setPipelineError(_ error: Error) { errorLock.lock(); if pipelineError == nil { pipelineError=error }; errorLock.unlock() }
+        func pump(_ input: AVAssetWriterInput, _ output: AVAssetReaderOutput, on queue: DispatchQueue, isVideo: Bool) {
             group.enter(); var finished=false
             input.requestMediaDataWhenReady(on:queue) {
                 guard !finished else { return }
                 while input.isReadyForMoreMediaData {
-                    if self.isCancelled || pipelineError != nil || reader.status == .failed || writer.status == .failed {
+                    if self.isCancelled || getPipelineError() != nil || reader.status == .failed || writer.status == .failed {
                         finished=true; input.markAsFinished(); group.leave(); return
                     }
-                    guard let sample=output.copyNextSampleBuffer() else { finished=true; input.markAsFinished(); group.leave(); return }
-                    guard input.append(sample) else { pipelineError=writer.error ?? SubtitleError.invalid(L("写入视频失败")); finished=true; input.markAsFinished(); group.leave(); return }
-                    if isVideo { progress(min(0.99,CMTimeGetSeconds(CMSampleBufferGetPresentationTimeStamp(sample))/duration)) }
+                    let cont: Bool = autoreleasepool {
+                        guard let sample=output.copyNextSampleBuffer() else { finished=true; input.markAsFinished(); group.leave(); return false }
+                        guard input.append(sample) else { setPipelineError(writer.error ?? SubtitleError.invalid(L("写入视频失败"))); finished=true; input.markAsFinished(); group.leave(); return false }
+                        if isVideo { progress(min(0.99,CMTimeGetSeconds(CMSampleBufferGetPresentationTimeStamp(sample))/duration)) }
+                        return true
+                    }
+                    if !cont { return }
                 }
             }
         }
-        pump(input,output,isVideo:true)
-        if let ai=audioInput,let ao=audioOutput { pump(ai,ao,isVideo:false) }
+        pump(input,output,on:videoQueue,isVideo:true)
+        if let ai=audioInput,let ao=audioOutput { pump(ai,ao,on:audioQueue,isVideo:false) }
         // Timed polling also breaks out when cancellation makes an input stop requesting data.
         while group.wait(timeout:.now()+0.2) == .timedOut {
             if isCancelled { reader.cancelReading(); writer.cancelWriting(); throw SubtitleError.invalid(L("导出已取消")) }
             if reader.status == .failed || writer.status == .failed { throw reader.error ?? writer.error ?? SubtitleError.invalid(L("导出失败")) }
         }
         if isCancelled { throw SubtitleError.invalid(L("导出已取消")) }
-        if let error=pipelineError ?? reader.error ?? writer.error { writer.cancelWriting(); throw error }
+        if let error=getPipelineError() ?? reader.error ?? writer.error { writer.cancelWriting(); throw error }
         let done=DispatchSemaphore(value:0); writer.finishWriting { done.signal() }; done.wait()
         guard !isCancelled,writer.status == .completed else { throw writer.error ?? SubtitleError.invalid(L("导出已取消或未完成")) }
         if cover != nil { try CoverArt.markAsMP4(temporary) }

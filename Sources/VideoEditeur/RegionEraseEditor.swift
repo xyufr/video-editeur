@@ -89,7 +89,7 @@ extension EditorController {
         let alert=NSAlert(); alert.messageText=isNew ? L("去除选区文字") : L("编辑去字区域")
         alert.informativeText=L("智能修补每帧用选框四周的画面估算背景，只替换文字笔画，适合纹理或移动的背景；整块修补用周围画面填满整个选框；纯色适合单色字幕条。这是插值修补，不是 AI 修复或运动跟踪。时间相对于当前片段，Y 从底部计算。")
         let form=NSView(frame:NSRect(x:0,y:0,width:420,height:310))
-        let values: [(String,Double)]=[(L("左侧 X %"),original.x*100),(L("底部 Y %"),original.y*100),(L("宽度 %"),original.width*100),(L("高度 %"),original.height*100),(L("开始 · 秒"),Double(max(clip.sourceStart,original.sourceStart)-clip.sourceStart)/1000),(L("结束 · 秒"),Double(min(clip.sourceEnd,original.sourceEnd)-clip.sourceStart)/1000)]
+        let values: [(String,Double)]=[(L("左侧 X %"),original.x*100),(L("底部 Y %"),original.y*100),(L("宽度 %"),original.width*100),(L("高度 %"),original.height*100),(L("开始 · 秒"),Double(clip.timelineOffset(ofSource:max(clip.sourceStart,original.sourceStart)))/1000),(L("结束 · 秒"),Double(clip.timelineOffset(ofSource:min(clip.sourceEnd,original.sourceEnd)))/1000)]
         var fields: [NSTextField]=[]
         for (i,value) in values.enumerated() {
             let title=label(value.0,size:12); title.frame=NSRect(x:0,y:278-i*34,width:155,height:24); form.addSubview(title)
@@ -112,7 +112,8 @@ extension EditorController {
         guard numbers.count == 6,numbers.allSatisfy({$0.isFinite && abs($0)<1e9}),numbers[4]>=0,numbers[5]<=Double(clip.duration)/1000 else { showError(SubtitleError.invalid(L("请输入有效坐标和片段内时间"))); return }
         var region=original
         region.x=numbers[0]/100; region.y=numbers[1]/100; region.width=numbers[2]/100; region.height=numbers[3]/100
-        region.sourceStart=clip.sourceStart+Int64(numbers[4]*1000); region.sourceEnd=clip.sourceStart+Int64(numbers[5]*1000)
+        // Times are entered on the timeline (after speed changes) and stored in source time.
+        region.sourceStart=clip.sourceTime(atOffset:Int64(numbers[4]*1000)); region.sourceEnd=numbers[5]*1000>=Double(clip.duration) ? clip.sourceEnd : clip.sourceTime(atOffset:Int64(numbers[5]*1000))
         var manual=RGBA(color.color); manual.a=1
         switch method.indexOfSelectedItem {
         case 0: region.fill = .smart
@@ -136,7 +137,7 @@ extension EditorController {
         let alert=NSAlert(); alert.messageText=L("管理去字区域")
         let choice=NSPopUpButton(frame:NSRect(x:0,y:0,width:420,height:28))
         func kind(_ r: VideoEraseRegion) -> String { switch r.fillMode { case .smart: return L("智能修补"); case .patch: return L("整块修补"); case .solid: return r.color == nil ? L("自动背景色") : L("手动背景色") } }
-        for (i,r) in regions.enumerated() { choice.addItem(withTitle:L("区域 {0} · {1} · {2}–{3} 秒", [String(describing: i+1), kind(r), String(describing: String(format:"%.2f",Double(r.sourceStart-clip.sourceStart)/1000)), String(describing: String(format:"%.2f",Double(r.sourceEnd-clip.sourceStart)/1000))])) }
+        for (i,r) in regions.enumerated() { choice.addItem(withTitle:L("区域 {0} · {1} · {2}–{3} 秒", [String(describing: i+1), kind(r), String(describing: String(format:"%.2f",Double(clip.timelineOffset(ofSource:r.sourceStart))/1000)), String(describing: String(format:"%.2f",Double(clip.timelineOffset(ofSource:r.sourceEnd))/1000))])) }
         alert.accessoryView=choice; alert.addButton(withTitle:L("编辑")); alert.addButton(withTitle:L("删除区域")); alert.addButton(withTitle:L("取消"))
         let response=alert.runModal(),region=regions[max(0,choice.indexOfSelectedItem)]
         if response == .alertFirstButtonReturn { editEraseRegion(region,clip:clip,isNew:false) }

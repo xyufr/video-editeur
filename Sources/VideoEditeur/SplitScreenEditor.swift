@@ -82,7 +82,6 @@ extension EditorController {
             if endTogether,videos.count>1 { next=try next.endingTogether(with:videos[0].id) }
             commit(next,name:L("分屏"))
             guard project == next else { return false }
-            loadTimelineThumbnails(for:videos)
             if let first=next.allClips.first(where:{ clip in videos.contains { $0.id == clip.id } }) { selectVideoClip(first.id,seek:false) }
             return true
         } catch { showError(error); return false }

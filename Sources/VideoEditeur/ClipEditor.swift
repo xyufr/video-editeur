@@ -53,10 +53,11 @@ extension EditorController {
         guard let placement=project.renderPlacements.first(where:{$0.clip.id == id}) else { return }
         cancelRegionErase(); pauseForEditing(); clearSelection(); selectedClip=id; timeline.selectedClip=id; timeline.needsDisplay=true
         if showsMedia,let i=libraryEntries.firstIndex(where:{$0.clipID == id}) { setTableSelection(IndexSet(integer:i)) }
-        if shouldSeek { current=placement.start; player.seek(to:CMTime(value:current,timescale:1000),toleranceBefore:.zero,toleranceAfter:.zero) }; refreshPlayback()
+        if shouldSeek { current=placement.start; performCoalescedSeek(to:CMTime(value:current,timescale:1000)) }; refreshPlayback()
         if let info=try? MediaProbe(placement.clip.path) { statusLabel.stringValue=info.description+L(" · 双击视频片段编辑") }
     }
     func installPreview(for next: Project) throws {
+        resetPendingSeeks()
         guard !next.allClips.isEmpty else {
             player.pause(); playButton.image=NSImage(systemSymbolName:"play.fill",accessibilityDescription:L("播放"))
             player.replaceCurrentItem(with:next.isAudioOnly ? try audioOnlyPlayerItem(next) : nil)
@@ -116,12 +117,25 @@ extension EditorController {
         } catch { showError(error) }
     }
     func refreshCutButtons() {
-        let placement=targetClip.flatMap { clip in project.renderPlacements.first{$0.clip.id == clip.id} }
         let inside: Bool
-        if let id=selectedMusic { inside=project.music.first(where:{$0.id == id}).map{current>$0.start && current<min(project.duration,$0.start+$0.duration)} ?? false }
-        else { inside = (targetLayer.map{!$0.isLocked} ?? !project.isVideoLocked) && (placement.map{current>$0.start && current<$0.end} ?? false) }
-        for name in ["splitVideo","trimVideoLeft","trimVideoRight"] {
-            (bottom.subviews.first{$0.identifier?.rawValue == name} as? NSButton)?.isEnabled = !busy && inside
+        if let id=selectedMusic {
+            inside=project.music.first(where:{$0.id == id}).map{current>$0.start && current<min(project.duration,$0.start+$0.duration)} ?? false
+        } else if let selectedID=selectedClip {
+            if let layer=project.layers.first(where:{$0.id == selectedID}) {
+                inside = !layer.isLocked && current>layer.start && current<layer.end
+            } else if !project.isVideoLocked,let p=project.placements.first(where:{$0.clip.id == selectedID}) {
+                inside = current>p.start && current<p.end
+            } else {
+                inside = false
+            }
+        } else if !project.isVideoLocked {
+            inside = project.placements.contains(where:{ current>$0.start && current<$0.end })
+        } else {
+            inside = false
+        }
+        let enabled = !busy && inside
+        for button in cutButtons where button.isEnabled != enabled {
+            button.isEnabled = enabled
         }
     }
     @objc func moveVideoEarlier() { moveVideo(-1) }

@@ -10,11 +10,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         NSApp.appearance=NSAppearance(named:.darkAqua)
         window=NSWindow(contentRect:NSRect(x:0,y:0,width:1440,height:900),styleMask:[.titled,.closable,.miniaturizable,.resizable],backing:.buffered,defer:false)
         window.delegate=self
-        window.title=L("字幕工坊 · Video Éditeur"); window.minSize=NSSize(width:1140,height:760); window.contentViewController=editor; window.center(); window.makeKeyAndOrderFront(nil)
+        window.title=L("字幕工坊 · Video Éditeur"); window.minSize=NSSize(width:EditorController.minimumWindowWidth,height:760); window.contentViewController=editor; window.center(); window.makeKeyAndOrderFront(nil)
         let main=NSMenu()
         func menu(_ title: String) -> NSMenu { let item=NSMenuItem(); item.title=title; let submenu=NSMenu(title:title); item.submenu=submenu; main.addItem(item); return submenu }
         func item(_ menu: NSMenu,_ title: String,_ action: Selector,_ key: String,_ target: AnyObject?,shift: Bool=false) { let i=NSMenuItem(title:title,action:action,keyEquivalent:key); i.target=target; if shift { i.keyEquivalentModifierMask=[.command,.shift] }; menu.addItem(i) }
-        let app=menu(L("字幕工坊")); item(app,L("设置…"),#selector(EditorController.showSettings),",",editor); app.addItem(.separator()); item(app,L("退出字幕工坊"),#selector(NSApplication.terminate(_:)),"q",NSApp)
+        let app=menu(L("字幕工坊")); item(app,L("设置…"),#selector(EditorController.showSettings),",",editor); item(app,L("AI 账户…"),#selector(EditorController.showAccounts),"",editor); app.addItem(.separator()); item(app,L("退出字幕工坊"),#selector(NSApplication.terminate(_:)),"q",NSApp)
         let languageItem=NSMenuItem(title:L("界面语言"),action:nil,keyEquivalent:"")
         let languageMenu=NSMenu(title:L("界面语言")); languageItem.submenu=languageMenu; app.addItem(languageItem)
         for (title,code) in [("中文","zh"),("English","en")] {
@@ -33,9 +33,22 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         item(clips,L("视频片段前移"),#selector(EditorController.moveVideoEarlier),"",editor)
         item(clips,L("视频片段后移"),#selector(EditorController.moveVideoLater),"",editor)
         item(clips,L("删除素材片段"),#selector(EditorController.deleteSelectedVideo),"",editor)
+        clips.addItem(.separator())
+        item(clips,L("变速…"),#selector(EditorController.editClipSpeed),"r",editor,shift:true)
+        item(clips,L("LUT 调色…"),#selector(EditorController.editColorLook),"l",editor,shift:true)
+        item(clips,L("自动卡点（Auto Cut to Beat）…"),#selector(EditorController.autoCutToBeat),"j",editor,shift:true)
+        let ai=menu("AI")
+        item(ai,"AI…",#selector(EditorController.showAIEdit),"k",editor)
+        item(ai,L("AI 账户…"),#selector(EditorController.showAccounts),"",editor)
+        item(ai,L("自动卡点（Auto Cut to Beat）…"),#selector(EditorController.autoCutToBeat),"",editor)
+        item(ai,L("LUT 调色…"),#selector(EditorController.editColorLook),"",editor)
+        ai.addItem(.separator())
+        item(ai,L("允许 MCP 连接"),#selector(EditorController.toggleMCP(_:)),"",editor); ai.items.last?.state=AgentBridge.isEnabled ? .on : .off
+        item(ai,L("MCP 连接说明…"),#selector(EditorController.showMCPSetup),"",editor)
         let playback=menu(L("播放")); item(playback,L("播放 / 暂停（空格）"),#selector(EditorController.togglePlay),"",editor)
         let windowMenu=menu(L("窗口")); item(windowMenu,L("最小化"),#selector(NSWindow.miniaturize(_:)),"m",nil); NSApp.windowsMenu=windowMenu
         NSApp.mainMenu=main; NSApp.activate(ignoringOtherApps:true)
+        if AgentBridge.isEnabled { do { try editor.startAgentBridge() } catch { editor.statusLabel.stringValue=error.localizedDescription } }
         if let url=pendingURL { DispatchQueue.main.async { self.editor.openProject(url) }; pendingURL=nil }
     }
     @objc func changeInterfaceLanguage(_ sender: NSMenuItem) {
@@ -58,14 +71,20 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
             if alert.runModal() != .alertFirstButtonReturn { return .terminateCancel }
         }
         guard editor.confirmSaveBeforeClosing() else { return .terminateCancel }
-        editor.generation?.cancel(); editor.exporter?.cancel()
+        editor.generation?.cancel(); editor.exporter?.cancel(); editor.stopAgentBridge()
         editor.autosave?.cancel()
         editor.persistNow(); return .terminateNow
     }
 }
 
 // CLI smoke-test hooks exercise the same renderer, exporter and generation pipeline as the app.
-if CommandLine.arguments.contains("--check-local-library") {
+if CommandLine.arguments.count == 2,CommandLine.arguments[1] == "--mcp" {
+    MCPStdioServer.run()
+} else if CommandLine.arguments.contains("--check-ai-tools") {
+    _=NSApplication.shared
+    let rest=Array(CommandLine.arguments.drop { $0 != "--check-ai-tools" }.dropFirst())
+    do { try runAIToolChecks(video:rest.first.map { URL(fileURLWithPath:$0) },music:rest.dropFirst().first.map { URL(fileURLWithPath:$0) }); exit(0) } catch { fputs("\(error)\n",stderr); exit(1) }
+} else if CommandLine.arguments.contains("--check-local-library") {
     _=NSApplication.shared
     do { try runLocalLibraryChecks(); exit(0) } catch { fputs("\(error)\n",stderr); exit(1) }
 } else if CommandLine.arguments.contains("--check-srt-output") {

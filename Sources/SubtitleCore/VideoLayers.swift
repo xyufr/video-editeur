@@ -119,12 +119,15 @@ extension Project {
     public func cuttingLayer(_ id: UUID,at time: Int64,removeBefore: Bool?=nil) throws -> Project {
         var values=layers
         guard let i=values.firstIndex(where:{$0.id == id}),!values[i].isLocked,time>values[i].start,time<values[i].end else { throw SubtitleError.invalid(L("请在片段内部进行剪切")) }
-        let original=values[i],cut=original.clip.sourceStart+time-original.start
+        let original=values[i],cut=original.clip.sourceTime(atOffset:time-original.start)
+        guard cut>original.clip.sourceStart,cut<original.clip.sourceEnd else { throw SubtitleError.invalid(L("请在片段内部进行剪切")) }
         if let before=removeBefore {
             if before { values[i].start=time; values[i].clip.sourceStart=cut } else { values[i].clip.sourceEnd=cut }
         } else {
             var second=original; second.trackID=original.trackIdentifier; second.clip.id=UUID(); second.start=time; second.clip.sourceStart=cut
             second.clip.effects.fadeIn=0; values[i].clip.sourceEnd=cut; values[i].clip.effects.fadeOut=0
+            // With a speed ramp the halves can round to a millisecond more or less; start right after the first.
+            second.start=values[i].end
             values.insert(second,at:i+1)
         }
         for j in values.indices {

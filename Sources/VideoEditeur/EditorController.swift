@@ -10,6 +10,22 @@ final class EditorController: NSViewController, NSTableViewDataSource, NSTableVi
     var eraseSampleID: UUID?
     var eraseSampleColor: RGBA?
     var thumbnailJob: TimelineThumbnailJob?
+    var thumbnailCache: [ClipMediaKey:[NSImage?]]=[:]
+    var waveformCache: [ClipMediaKey:[Float]]=[:]
+    var mediaGridSignature: MediaGridSignature?
+    private let autosaveQueue=DispatchQueue(label:"studio.editor.autosave",qos:.utility)
+    private var seekInProgress=false
+    private var pendingSeekTime: CMTime?
+    private var seekGeneration=0
+    private var lastTimeLabelState: (current: Int64, duration: Int64)?
+    private var lastOverlayActiveIDs: [UUID]?
+    private var lastOverlaySelected: UUID?
+    private var lastOverlayDividers=true
+    private var lastOverlayEraseMode=false
+    private var lastOverlayGeneration = -1
+    private var overlayEditGeneration = 0
+    var deleteButton: NSButton?
+    var cutButtons: [NSButton]=[]
     var selectedMusic: UUID?
     var selectedClip: UUID?
     var selected: UUID?
@@ -56,7 +72,7 @@ final class EditorController: NSViewController, NSTableViewDataSource, NSTableVi
     let emptyTitle=label(L("让每一句话，都被看见"),size:24,color:.white,bold:true)
     let emptyHint=label(L("拖入视频，选择语言生成字幕"),size:13,color:muted)
     let progress=NSProgressIndicator(), scrub=NSSlider(), zoom=NSSlider()
-    var importButton: ActionButton!, generateButton: ActionButton!, exportButton: ActionButton!, cancelButton: ActionButton!, playButton: ActionButton!
+    var importButton: ActionButton!, generateButton: ActionButton!, aiButton: ActionButton!, exportButton: ActionButton!, cancelButton: ActionButton!, playButton: ActionButton!
     let languageChoice=NSSegmentedControl(labels:[L("素材"),L("字幕"),L("本地素材库")],trackingMode:.selectOne,target:nil,action:nil)
     let panelToggles=NSSegmentedControl(labels:[L("素材"), L("时间轴"), L("字幕属性")],trackingMode:.selectAny,target:nil,action:nil)
     private let panelKeys=["editor.showMedia", "editor.showTimeline", "editor.showInspector"]
@@ -118,12 +134,15 @@ final class EditorController: NSViewController, NSTableViewDataSource, NSTableVi
         for pane in [header,left,center,right,bottom] { pane.wantsLayer=true; pane.layer?.backgroundColor=panelColor.cgColor; pane.layer?.cornerRadius=8; root.addSubview(pane) }
         header.layer?.backgroundColor=NSColor.clear.cgColor
         importButton=ActionButton(L("导入视频"),symbol:"plus",action:{[weak self] in self?.importVideo()})
-        generateButton=ActionButton(L("生成字幕"),symbol:"sparkles",action:{[weak self] in self?.generate()})
+        // Text only, so it stays compact; the AI button next to it carries the sparkles.
+        generateButton=ActionButton(L("生成字幕"),action:{[weak self] in self?.generate()})
+        aiButton=ActionButton("AI",symbol:"sparkles",action:{[weak self] in self?.showAIEdit()})
+        aiButton.toolTip=L("用一句话让 AI 剪辑（⌘K）"); aiButton.setAccessibilityLabel("AI")
         exportButton=ActionButton(L("导出"),symbol:"square.and.arrow.up",action:{[weak self] in self?.exportVideo()}); exportButton.contentTintColor=accent
         let new=ActionButton(L("新建"),symbol:"doc.badge.plus",action:{[weak self] in self?.newProject()}); new.identifier=NSUserInterfaceItemIdentifier("newProject")
         let save=ActionButton(L("保存"),symbol:"square.and.arrow.down",action:{[weak self] in self?.saveProject()}); save.identifier=NSUserInterfaceItemIdentifier("save")
         let settings=ActionButton("",symbol:"gearshape",action:{[weak self] in self?.showSettings()}); settings.identifier=NSUserInterfaceItemIdentifier("settings")
-        for v in [titleLabel,subtitleLabel,importButton!,generateButton!,exportButton!,new,save,settings] { header.addSubview(v) }
+        for v in [titleLabel,subtitleLabel,importButton!,generateButton!,aiButton!,exportButton!,new,save,settings] { header.addSubview(v) }
         panelToggles.target=self; panelToggles.action=#selector(panelsChanged(_:))
         panelToggles.setAccessibilityLabel(L("面板显示开关"))
         panelToggles.toolTip=L("点击显示或收起面板；选中表示已展开")
@@ -158,7 +177,7 @@ final class EditorController: NSViewController, NSTableViewDataSource, NSTableVi
         tableScroll.autohidesScrollers=true
         languageChoice.selectedSegment=0; languageChoice.setAccessibilityLabel(L("素材与字幕分类")); languageChoice.target=self; languageChoice.action=#selector(libraryChanged(_:)); left.addSubview(languageChoice)
         let add=ActionButton(L("添加"),symbol:"plus",action:{[weak self] in self?.addLibraryItem()}); add.identifier=NSUserInterfaceItemIdentifier("add"); left.addSubview(add)
-        let delete=ActionButton("",symbol:"trash",action:{[weak self] in self?.deleteSubtitle()}); delete.identifier=NSUserInterfaceItemIdentifier("delete"); left.addSubview(delete)
+        let delete=ActionButton("",symbol:"trash",action:{[weak self] in self?.deleteSubtitle()}); delete.identifier=NSUserInterfaceItemIdentifier("delete"); deleteButton=delete; left.addSubview(delete)
         center.drop={[weak self] in self?.loadVideo($0)}
         preview.player=player; preview.allowsVideoFrameAnalysis=false; preview.controlsStyle = .none; preview.videoGravity = .resizeAspect; center.addSubview(preview); center.addSubview(overlay); center.addSubview(coverPoster)
         let eraseButton=ActionButton(L("区域去字"),symbol:"eraser",action:{[weak self] in self?.beginRegionErase()}); eraseButton.setButtonType(.pushOnPushOff); eraseButton.identifier=NSUserInterfaceItemIdentifier("regionErase"); eraseButton.toolTip=L("框选原视频文字，松开鼠标后设置去字方式"); center.addSubview(eraseButton)
@@ -219,17 +238,19 @@ final class EditorController: NSViewController, NSTableViewDataSource, NSTableVi
             do { self.commit(try self.project.replacingClips(clips),name:L("拖动裁剪视频")); self.refresh() } catch { self.showError(error); self.refresh() }
         }
         timeline.editVideo={[weak self] in self?.editSelectedVideo() }
+        timeline.requestMusicWaveform={[weak self] music in self?.loadMusicWaveform(music) }
         let clipEdit=ActionButton(L("剪辑 / 特效"),symbol:"scissors",action:{[weak self] in self?.editSelectedVideo()}); clipEdit.identifier=NSUserInterfaceItemIdentifier("clipEdit"); bottom.addSubview(clipEdit)
         let cutActions: [(String,String,()->Void)] = [
             ("splitVideo",L("在播放头分割选中素材（⌘B）"),{[weak self] in self?.splitSelectedVideo()}),
             ("trimVideoLeft",L("删除选中素材在播放头左侧的部分"),{[weak self] in self?.trimSelectedVideo(removeBefore:true)}),
             ("trimVideoRight",L("删除选中素材在播放头右侧的部分"),{[weak self] in self?.trimSelectedVideo(removeBefore:false)})
         ]
+        cutButtons=[]
         for (index,item) in cutActions.enumerated() {
             let button=ActionButton("",action:item.2)
             button.identifier=NSUserInterfaceItemIdentifier(item.0); button.toolTip=item.1; button.setAccessibilityLabel(item.1)
             button.image=timelineCutIcon(index); button.imagePosition = .imageOnly
-            bottom.addSubview(button)
+            bottom.addSubview(button); cutButtons.append(button)
         }
         let endTogether=ActionButton("",symbol:"arrow.forward.to.line",action:{[weak self] in self?.endSplitTogether()})
         endTogether.identifier=NSUserInterfaceItemIdentifier("endTogether"); endTogether.imagePosition = .imageOnly
@@ -345,15 +366,21 @@ final class EditorController: NSViewController, NSTableViewDataSource, NSTableVi
         UserDefaults.standard.set(isLeft ? 250 : 300,forKey:isLeft ? "editor.mediaWidth" : "editor.propertyWidth")
         root.needsLayout=true; root.layoutSubtreeIfNeeded()
     }
+    /// English titles are longer; the header row needs a slightly wider window.
+    static var minimumWindowWidth: CGFloat { InterfaceLanguage.current == .en ? 1200 : 1160 }
     func layoutEditor() {
         let w=root.bounds.width,h=root.bounds.height,margin:CGFloat=10,headerH:CGFloat=62,statusH:CGFloat=30
         let bottomH=max(140,min(timelinePanelHeight,h-350))
         header.frame=NSRect(x:margin,y:h-headerH,width:w-20,height:headerH)
         titleLabel.frame=NSRect(x:8,y:31,width:230,height:25); subtitleLabel.frame=NSRect(x:9,y:13,width:250,height:15)
         exportButton.frame=NSRect(x:header.bounds.width-114,y:20,width:110,height:32)
-        generateButton.frame=NSRect(x:header.bounds.width-384,y:20,width:142,height:32)
-        header.subviews.first{$0.identifier?.rawValue == "newProject"}?.frame=NSRect(x:header.bounds.width-587,y:20,width:80,height:32)
-        importButton.frame=NSRect(x:header.bounds.width-501,y:20,width:110,height:32)
+        // Right to left from Save: AI, Generate Subtitles, Import, New — each as wide as its title needs.
+        func fit(_ b: NSButton,_ minimum: CGFloat,_ maximum: CGFloat) -> CGFloat { min(maximum,max(minimum,ceil(b.fittingSize.width))) }
+        var edge=header.bounds.width-242
+        for (button,minimum,maximum) in [(aiButton!,44.0,80.0),(generateButton!,72.0,142.0),(importButton!,80.0,120.0)] as [(NSButton,CGFloat,CGFloat)] {
+            let width=fit(button,minimum,maximum); button.frame=NSRect(x:edge-width,y:20,width:width,height:32); edge-=width+6
+        }
+        if let new=header.subviews.first(where:{$0.identifier?.rawValue == "newProject"}) as? NSButton { let width=fit(new,60,80); new.frame=NSRect(x:edge-width,y:20,width:width,height:32) }
         header.subviews.first{$0.identifier?.rawValue == "save"}?.frame=NSRect(x:header.bounds.width-237,y:20,width:74,height:32)
         header.subviews.first{$0.identifier?.rawValue == "settings"}?.frame=NSRect(x:header.bounds.width-160,y:20,width:40,height:32)
         panelToggles.frame=NSRect(x:270,y:22,width:262,height:28)
@@ -416,7 +443,9 @@ final class EditorController: NSViewController, NSTableViewDataSource, NSTableVi
     }
     func resizeTimeline() {
         timelineScroll.showsScrollers = !project.clips.isEmpty || !project.layers.isEmpty || !project.music.isEmpty
-        timeline.frame=NSRect(x:0,y:0,width:max(timelineScroll.contentSize.width,CGFloat(project.timelineExtent)/1000*timeline.pointsPerSecond+120),height:max(timelineScroll.contentSize.height,timeline.contentHeight)); timeline.needsDisplay=true
+        timeline.frame=NSRect(x:0,y:0,width:max(timelineScroll.contentSize.width,CGFloat(project.timelineExtent)/1000*timeline.pointsPerSecond+120),height:max(timelineScroll.contentSize.height,timeline.contentHeight))
+        timeline.updatePlayheadPosition()
+        timeline.needsDisplay=true
     }
     func setupInspector() {
         inspectorScroll.scrollerStyle = .overlay
@@ -548,16 +577,19 @@ final class EditorController: NSViewController, NSTableViewDataSource, NSTableVi
         if shouldSeek { seek(cue.start) }
         overlay.selected=player.rate == 0 ? selected : nil; overlay.needsDisplay=true; timeline.selected=selected; timeline.needsDisplay=true; refreshInspector()
     }
-    func followCurrentSubtitles() {
-        let active=project.active(at:current), ids=Set(active.map(\.id))
+    func followCurrentSubtitles(active precomputed: [Cue]? = nil) {
+        let active=precomputed ?? project.active(at:current), ids=Set(active.map(\.id))
         if let dismissed=deselectedCueIDs {
             if dismissed == ids { return }
             deselectedCueIDs=nil
         }
         let next=active.first(where:{$0.id == selected})?.id ?? active.first(where:{$0.trackID == nil && $0.language == preferredLanguage})?.id ?? active.first?.id
-        if selected != next { selected=next; overlay.selected=player.rate == 0 ? next : nil; timeline.selected=next; refreshInspector() }
-        syncLibrarySelection()
-        (left.subviews.first{$0.identifier?.rawValue == "delete"} as? NSButton)?.isEnabled = !busy && selected != nil
+        if selected != next {
+            selected=next; overlay.selected=player.rate == 0 ? next : nil; timeline.selected=next; refreshInspector()
+            syncLibrarySelection()
+        }
+        let canDelete = !busy && selected != nil
+        if deleteButton?.isEnabled != canDelete { deleteButton?.isEnabled=canDelete }
     }
     func refresh() {
         if let id=selectedClip,!project.allClips.contains(where:{$0.id == id}) { selectedClip=nil }
@@ -582,6 +614,7 @@ final class EditorController: NSViewController, NSTableViewDataSource, NSTableVi
         (center.subviews.first{$0.identifier?.rawValue == "regionErase"} as? NSButton)?.isEnabled = !busy && !project.allClips.isEmpty
         refreshRegionEraseButton(); refreshCoverButton(); refreshCoverPoster()
         overlay.editingEnabled = !busy; timeline.editingEnabled = !busy
+        overlayEditGeneration &+= 1
         overlay.project=project; overlay.selected=player.rate == 0 ? selected : nil; overlay.showsDividers=player.rate == 0; overlay.time=current; overlay.needsDisplay=true
         let chosen=textTrackChoice.selectedItem?.representedObject as? UUID
         textTrackChoice.removeAllItems()
@@ -597,7 +630,7 @@ final class EditorController: NSViewController, NSTableViewDataSource, NSTableVi
         languageChoice.isEnabled = !busy
         (left.subviews.first{$0.identifier?.rawValue == "delete"})?.isHidden=showsGrid
         (header.subviews.first{$0.identifier?.rawValue == "newProject"} as? NSButton)?.isEnabled = !busy
-        generateButton.isEnabled = !busy && hasTimelineMedia; exportButton.isEnabled = !busy && (!project.videoPath.isEmpty || (project.isAudioOnly && !lyricsLanguages.isEmpty)); importButton.isEnabled = !busy
+        generateButton.isEnabled = !busy && hasTimelineMedia; aiButton.isEnabled = !busy && hasTimelineMedia; exportButton.isEnabled = !busy && (!project.videoPath.isEmpty || (project.isAudioOnly && !lyricsLanguages.isEmpty)); importButton.isEnabled = !busy
         scrub.isEnabled = hasTimelineMedia; scrub.maxValue=max(1,Double(project.duration))
         playbackSpeedChoice.isEnabled = !busy && player.currentItem != nil
         (left.subviews.first{$0.identifier?.rawValue == "add"} as? NSButton)?.title = showsMedia ? L("添加素材") : L("添加")
@@ -607,15 +640,40 @@ final class EditorController: NSViewController, NSTableViewDataSource, NSTableVi
     }
     func refreshPlayback() {
         refreshCutButtons()
-        timeLabel.stringValue="\(SRT.timestamp(current).replacingOccurrences(of:",",with:".")) / \(SRT.timestamp(project.duration).prefix(8))"
-        if player.rate != 0 { followCurrentSubtitles() }
-        let previewSelection=player.rate == 0 ? selected : nil
+        let timeState=(current,project.duration)
+        if lastTimeLabelState?.current != timeState.0 || lastTimeLabelState?.duration != timeState.1 {
+            lastTimeLabelState=timeState
+            timeLabel.stringValue="\(SRT.timestamp(current).replacingOccurrences(of:",",with:".")) / \(SRT.timestamp(project.duration).prefix(8))"
+        }
+        let playing = player.rate != 0
+        let activeCues = project.active(at:current)
+        if playing { followCurrentSubtitles(active:activeCues) }
+        let previewSelection=playing ? nil : selected
         if overlay.selected != previewSelection {
             overlay.selected=previewSelection
             overlay.window?.invalidateCursorRects(for:overlay)
         }
         refreshCoverPosterVisibility()
-        scrub.doubleValue=Double(current); overlay.time=current; overlay.showsDividers=player.rate == 0; overlay.needsDisplay=true; timeline.current=current; timeline.needsDisplay=true
+        scrub.doubleValue=Double(current)
+        overlay.time=current
+        let showsDividers = !playing
+        overlay.showsDividers=showsDividers
+        let activeIDs=activeCues.map(\.id)
+        let overlayDirty = !playing
+            || lastOverlayGeneration != overlayEditGeneration
+            || lastOverlayActiveIDs != activeIDs
+            || lastOverlaySelected != previewSelection
+            || lastOverlayDividers != showsDividers
+            || lastOverlayEraseMode != overlay.eraseMode
+        if overlayDirty {
+            lastOverlayGeneration=overlayEditGeneration
+            lastOverlayActiveIDs=activeIDs
+            lastOverlaySelected=previewSelection
+            lastOverlayDividers=showsDividers
+            lastOverlayEraseMode=overlay.eraseMode
+            overlay.needsDisplay=true
+        }
+        timeline.current=current
     }
     func refreshInspector() {
         inspectorUpdating=true; defer { inspectorUpdating=false }
@@ -829,7 +887,37 @@ final class EditorController: NSViewController, NSTableViewDataSource, NSTableVi
     func deleteSubtitle() { guard !busy,let id=selected else { return }; var next=project; next.cues.removeAll{$0.id == id}; selected=nil; commit(next,name:L("删除字幕")); refreshInspector() }
     @objc func zoomChanged() { timeline.pointsPerSecond=zoom.doubleValue; resizeTimeline() }
     @objc func scrubChanged() { seek(Int64(scrub.doubleValue)) }
-    func seek(_ ms: Int64) { current=max(0,min(project.duration,ms)); player.seek(to:CMTime(value:current,timescale:1000),toleranceBefore:.zero,toleranceAfter:.zero); followCurrentSubtitles(); refreshPlayback() }
+    func seek(_ ms: Int64) {
+        current=max(0,min(project.duration,ms))
+        performCoalescedSeek(to:CMTime(value:current,timescale:1000))
+        followCurrentSubtitles()
+        refreshPlayback()
+    }
+    func resetPendingSeeks() {
+        seekGeneration &+= 1
+        seekInProgress=false
+        pendingSeekTime=nil
+    }
+    func performCoalescedSeek(to time: CMTime) {
+        if seekInProgress {
+            pendingSeekTime=time
+            return
+        }
+        seekInProgress=true
+        let generation=seekGeneration
+        player.seek(to:time,toleranceBefore:.zero,toleranceAfter:.zero) { [weak self] _ in
+            DispatchQueue.main.async {
+                guard let self,self.seekGeneration == generation else { return }
+                if let next=self.pendingSeekTime {
+                    self.pendingSeekTime=nil
+                    self.seekInProgress=false
+                    self.performCoalescedSeek(to:next)
+                } else {
+                    self.seekInProgress=false
+                }
+            }
+        }
+    }
     @objc func togglePlay() {
         guard hasTimelineMedia else { return }
         if player.rate == 0 { cancelRegionErase(); if current >= project.duration-40 { seek(0) }; player.currentItem?.audioTimePitchAlgorithm = .spectral; player.playImmediately(atRate:playbackSpeed); playButton.image=NSImage(systemSymbolName:"pause.fill",accessibilityDescription:L("暂停")) }
@@ -841,7 +929,13 @@ final class EditorController: NSViewController, NSTableViewDataSource, NSTableVi
         var next=project; next.playbackRate=Double(playbackSpeeds[sender.indexOfSelectedItem])
         commit(next,name:L("修改播放速度"))
     }
-    func showError(_ error: Error) { let alert=NSAlert(error:error); alert.runModal() }
+    func showError(_ error: Error) {
+        let alert=NSAlert(error:error)
+        // Errors from an expired or missing Claude/Codex sign-in offer to sign in right away.
+        guard let model=ModelAccount.modelNeedingSignIn(error.localizedDescription) else { alert.runModal(); return }
+        alert.addButton(withTitle:L("登录 {0}",[model.title])); alert.addButton(withTitle:L("好")).keyEquivalent="\u{1b}"
+        if alert.runModal() == .alertFirstButtonReturn { signIn(model) }
+    }
     @objc func importVideo() {
         guard !busy else { return }
         let panel=NSOpenPanel(); panel.allowedContentTypes=[.movie]; panel.allowsMultipleSelection=false
@@ -863,6 +957,7 @@ final class EditorController: NSViewController, NSTableViewDataSource, NSTableVi
             guard abs(Int64(seconds*1000)-project.duration) <= 1000 else { showError(SubtitleError.invalid(L("所选视频时长与工程不一致，请选择原视频"))); return }
             project.videoPath=url.path
         }
+        resetPendingSeeks()
         player.pause(); player.replaceCurrentItem(with:AVPlayerItem(asset:asset)); current=0
         let rect=CGRect(origin:.zero,size:track.naturalSize).applying(track.preferredTransform); overlay.videoSize=CGSize(width:abs(rect.width),height:abs(rect.height))
         refresh(); refreshInspector(); scheduleSave(); statusLabel.stringValue=L("视频已加载 · {0} × {1}", [String(describing: Int(overlay.videoSize.width)), String(describing: Int(overlay.videoSize.height))])
@@ -877,13 +972,36 @@ final class EditorController: NSViewController, NSTableViewDataSource, NSTableVi
         }
     }
     func scheduleSave() {
-        autosave?.cancel(); let task=DispatchWorkItem { [weak self] in self?.persistNow() }; autosave=task; DispatchQueue.main.asyncAfter(deadline:.now()+0.6,execute:task)
+        autosave?.cancel()
+        let task=DispatchWorkItem { [weak self] in
+            guard let self,self.hasProjectContent || self.projectURL != nil else { return }
+            let snapshot=self.project
+            let url=supportDirectory.appendingPathComponent("Recovery.frzh")
+            self.autosaveQueue.async { [weak self] in
+                do {
+                    try snapshot.write(url)
+                } catch {
+                    DispatchQueue.main.async {
+                        self?.statusLabel.stringValue=L("自动保存失败：{0}", [String(describing: error.localizedDescription)])
+                    }
+                }
+            }
+        }
+        autosave=task
+        DispatchQueue.main.asyncAfter(deadline:.now()+0.6,execute:task)
     }
     func persistNow() {
+        autosave?.cancel(); autosave=nil
         guard hasProjectContent || projectURL != nil else { return }
-        do {
-            try project.write(supportDirectory.appendingPathComponent("Recovery.frzh"))
-        } catch { statusLabel.stringValue=L("自动保存失败：{0}", [String(describing: error.localizedDescription)]) }
+        let snapshot=project
+        let url=supportDirectory.appendingPathComponent("Recovery.frzh")
+        var writeError: Error?
+        autosaveQueue.sync {
+            do { try snapshot.write(url) } catch { writeError=error }
+        }
+        if let error=writeError {
+            statusLabel.stringValue=L("自动保存失败：{0}", [String(describing: error.localizedDescription)])
+        }
     }
     var hasProjectContent: Bool {
         !project.videoPath.isEmpty || !project.allClips.isEmpty || !project.cues.isEmpty || !project.music.isEmpty || !project.tracks.isEmpty
@@ -933,11 +1051,16 @@ final class EditorController: NSViewController, NSTableViewDataSource, NSTableVi
             }
         }
         // Replace recovery first; never resurrect the previous project on restart.
-        let blank=Project()
-        do { try blank.write(supportDirectory.appendingPathComponent("Recovery.frzh")) }
-        catch { showError(error); return }
         autosave?.cancel(); autosave=nil
+        let blank=Project()
+        var resetError: Error?
+        autosaveQueue.sync {
+            do { try blank.write(supportDirectory.appendingPathComponent("Recovery.frzh")) } catch { resetError=error }
+        }
+        if let error=resetError { showError(error); return }
         thumbnailJob?.cancel(); thumbnailJob=nil
+        thumbnailCache.removeAll(); waveformCache.removeAll(); mediaGridSignature=nil
+        resetPendingSeeks()
         player.pause(); player.replaceCurrentItem(with:nil)
         cancelRegionErase()
         timeline.subtitleTracksRequested=false
@@ -946,6 +1069,7 @@ final class EditorController: NSViewController, NSTableViewDataSource, NSTableVi
         UserDefaults.standard.removeObject(forKey:"projectURL")
         UserDefaults.standard.removeObject(forKey:"pendingJob")
         history.removeAllActions()
+        resetMusicWaveforms()
         timeline.clipThumbnails=[:]; timeline.clipWaveforms=[:]; timeline.pointsPerSecond=65; zoom.doubleValue=65
         timelineScroll.contentView.scroll(to:.zero); timelineScroll.reflectScrolledClipView(timelineScroll.contentView)
         overlay.videoSize=CGSize(width:16,height:9); overlay.hitBoxes=[]

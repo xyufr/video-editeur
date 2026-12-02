@@ -73,7 +73,7 @@ The project ends at the latest video endpoint. Gaps reveal lower tracks, or blac
 
 ## Playback and export speed
 
-Use the speed menu beside Play to choose 0.25×, 0.5×, 0.75×, 1×, 1.25×, 1.5×, or 2×. This is a whole-project setting: both preview and exported video use it. At 2×, output duration is halved; at 0.5× it doubles. Video, subtitles, text, transitions, original audio, and background music are retimed together, with audio pitch preservation. The editing timeline and its timestamps stay in original project time. Transcription also uses original timing. Speed is saved in the project and supports undo; old projects default to 1×. This does not provide individual clip speed ramps.
+Use the speed menu beside Play to choose 0.25×, 0.5×, 0.75×, 1×, 1.25×, 1.5×, or 2×. This is a whole-project setting: both preview and exported video use it. At 2×, output duration is halved; at 0.5× it doubles. Video, subtitles, text, transitions, original audio, and background music are retimed together, with audio pitch preservation. The editing timeline and its timestamps stay in original project time. Transcription also uses original timing. Speed is saved in the project and supports undo; old projects default to 1×. For a single clip, use **Speed…** below.
 
 ## Subtitle files with the video
 
@@ -97,7 +97,7 @@ The export bitrate follows the source videos: 1.5× the highest bitrate shown at
 
 Three timeline buttons next to the editing/effects control provide **Split**, **Remove Before Playhead**, and **Remove After Playhead**. They act on selected video or music; without a selection, the video under the playhead is used. The playhead must be inside the clip. Video trimming closes the timeline gap and adjusts subtitles; music trimming leaves video and subtitles in place. Source files are never deleted.
 
-Video clips use a teal header with filename and duration, a filmstrip in the middle, and a source-audio waveform below. Dark seams separate clips; the selected clip has a white rounded outline and trim handles. Waveforms load asynchronously from the retained source range and show the first source audio track, independently of mute and effects. Missing or unavailable audio shows a baseline. These visual separators do not introduce playback gaps.
+Video clips use a teal header with filename and duration, a filmstrip in the middle, and a source-audio waveform below. Dark seams separate clips; the selected clip has a white rounded outline and trim handles. Waveforms load asynchronously from the retained source range and show the first source audio track, independently of mute and effects. Missing or unavailable audio shows a baseline. These visual separators do not introduce playback gaps. Music clips show a waveform of their used range as well: it is read once per file in the background, so trimming or moving a music clip redraws immediately; bar height also follows the clip volume (a quiet clip keeps a visible minimum).
 
 The video track displays filmstrip thumbnails sampled from each clip's retained source range. Trimming, splitting, or replacing a video reloads them asynchronously. Thumbnails show the original source, without subtitle or color effects.
 
@@ -148,6 +148,61 @@ In the preview, the cover is shown like a player poster: right after you choose 
 
 The cover is saved in the project (undo with `⌘Z`) and written into the exported MP4 as iTunes cover art (`covr`, max 1920 px JPEG), which Finder, QuickTime, Photos, VLC and ffmpeg-based players read as the video's poster. A frame cover keeps its timeline time; if the project becomes shorter it uses the last frame. Older projects export without cover art as before. Upload sites that ask for their own cover may ignore embedded cover art.
 
+## Clip speed and speed ramps
+
+Select a video clip (main track or an extra track) and choose **Video Editing → Speed…** (`⇧⌘R`).
+
+- **Constant** plays the whole clip at one speed from 0.1× to 10×.
+- **Speed ramp** applies a preset curve: *Montage*, *Hero*, *Bullet Time*, *Jump Cut*, *Flash In* or *Flash Out*. **Curve strength** (0.2–5×) multiplies every speed in the curve. If the clip already has a ramp, **Current curve** rescales that ramp.
+- **Reset to 1×** removes any speed change.
+
+The dialog shows the clip's new timeline length as you type.
+
+**How the timeline changes.** The clip's length on the timeline follows its speed. On the main track, later clips and their subtitles move with it. On an extra track, a clip that grows into the next clip on the same track is refused.
+
+**Ramps and editing.** Ramp keyframes are stored in source time, so a ramp stays on the same picture after a split, a trim or a timeline drag. Dragging a clip edge trims in timeline time at the clip's current speed. Region text removal and filmstrip thumbnails follow the speed.
+
+**Sound and timing.** Sound keeps its pitch. Transcription, preview and export all use the sped-up or slowed-down timing.
+
+**Rendering.** A ramp is rendered as constant-speed pieces of 40–200 ms of source time, so very slow ramps on low-frame-rate footage repeat frames.
+
+**On the timeline.** A sped-up or slowed-down clip shows ⏩ 2× or ⏩ Speed ramp in its title.
+
+**Projects.** Speed is saved per clip as optional `speed` or `speedRamp` fields. Older projects play at 1×. The whole-project playback speed (see above) still applies on top.
+
+**MCP and AI.** MCP clients and **AI…** can use the `set_speed` and `set_speed_ramp` tools.
+
+## Auto Cut to Beat
+
+**Video Editing → Auto Cut to Beat…** (`⇧⌘J`, also in the **AI** menu) cuts the main video track to the beat of the selected music clip (or the first one). The app decodes the music's used range, finds the tempo and beats locally (onset envelope, tempo from autocorrelation between 60 and 200 BPM, beat tracking by dynamic programming; nothing is uploaded), and shows the BPM and beat count. Choose:
+
+- **Cut every** — every beat, or every 2 / 4 / 8 beats (default 2). These are the possible cut points.
+- **Longest clip** — *No limit* shortens each clip to the last cut point it still reaches; *1 / 2 / 4 intervals* make a faster montage by keeping only the first few intervals of each clip.
+
+Clips are placed back to back in their order from the first clip's start; each clip end moves back to a cut point, so clips only get shorter and source files are untouched. A clip too short to reach the next cut point keeps its length. Dissolves and gaps between clips are removed, fades are clamped to the new length, subtitles follow their clips as with any trim, and music keeps its absolute position. Extra video tracks are not changed. The whole cut is one undo step; a locked main track refuses it.
+
+## LUT colour grading
+
+**Video Editing → LUT Color Grade…** (`⇧⌘L`) applies a look to the selected clip (main track or extra track), or with **Apply to all video clips** to every clip on unlocked tracks. Pick a built-in look — *AI Video Polish* (gentle contrast and highlight roll-off for generated video), *Flat/Log Restore (Drone)* (generic contrast and saturation restore for flat profiles, not a camera-specific log conversion), *Teal & Orange*, *Warm Film*, *Cool Blue*, *Vivid*, *Faded Matte*, *Black & White* — or **Load .cube File…** for an Adobe/Resolve 3D LUT (any size; above 64³ it is resampled to 33³) or 1D LUT with a 0–1 domain. **Intensity** mixes the graded picture with the original (0–100%).
+
+The LUT is applied after brightness/contrast/saturation and before region text removal, in the shared compositor, so preview, export and frame covers match. Looks are saved per clip as an optional `look` field (older projects have none; splits keep it). `.cube` files are referenced, not copied; if one goes missing the clip shows ungraded. LUTs are designed for SDR (Rec.709) pictures; on HDR timelines highlights above SDR white are clipped by the cube. Filmstrip thumbnails still show the source.
+
+## MCP and AI
+
+**MCP server.** Claude, ChatGPT/Codex or any other MCP client can edit the project that is open in the app. Turn on **AI → Allow MCP Connections**, then add the app as a stdio server — **AI → MCP Connection Setup…** shows and copies the configuration, for example:
+
+```sh
+claude mcp add video-editeur -- /Applications/VideoEditeur.app/Contents/MacOS/VideoEditeur --mcp
+```
+
+`VideoEditeur --mcp` speaks MCP (JSON-RPC over stdio) and forwards each tool call to the running app through a Unix socket in `~/Library/Application Support/VideoEditeur/mcp.sock` (mode 0600, only the same user is accepted). If the app is not running it is opened once. Tools: `get_project`, `list_subtitles`, `add_subtitle`, `edit_subtitle`, `delete_subtitles`, `split_clip`, `trim_clip`, `delete_clip`, `move_clip`, `set_clip_effects`, `set_speed`, `set_speed_ramp`, `list_looks`, `set_look`, `detect_beats`, `auto_cut_to_beat`, `seek`, `playback`, `history` (undo/redo) and `save_project`. Times are integer milliseconds. Each editing call is one undo step in the app and goes through the same validation and lock rules as manual edits; refused edits return an error instead of opening an alert. Edits are refused while a task is running or a dialog is open. Export is not exposed.
+
+**AI** (the **AI** button next to **Generate Subtitles**, or **AI → AI…**, `⌘K`) takes one sentence, such as *“cut to the beat every 2 beats and give every clip the Teal & Orange look at 70%”*; `@playhead` (`@播放头`) refers to the playhead. The model chosen in Settings (Codex or Claude CLI, the same paths used for translation, run read-only with a JSON schema) receives the project summary, up to 400 subtitles and the request, and returns a list of the editing tools above. The app checks each operation, skips any that fail validation, and applies the rest as **one** undo step, then shows the model's summary with what was done and what was not. Subtitle text and file names are sent to the model as untrusted data; only whitelisted editing operations can be returned. Using AI consumes the selected account's quota.
+
+## AI account
+
+Subtitle translation and AI editing use one AI account: Claude or Codex, through that tool's own command-line sign-in. **AI → AI Account…** (also in the app menu) lets you choose Claude or Codex and shows whether it is signed in, with the account. **Done** makes the choice the AI for both (the same setting as the model in Settings). **Sign In** opens Terminal running `claude auth login` or `codex login`; finish authorizing in the browser, and the status bar reports when it has gone through. Choosing one does not sign the other tool out, so Claude Code or Codex used outside the app keep working. Errors caused by an expired or missing sign-in (for example "OAuth session expired") show a **Sign in** button directly. The app never reads or stores passwords or tokens; when the model fails, its log folder under `~/Library/Application Support/VideoEditeur/ai-edit/` is kept so the path in the error opens.
+
 ## Interface language
 
 Chinese is the default regardless of the macOS language. Choose **中文 / English** under the app's interface-language menu or in settings, then restart the app. The choice persists.
@@ -184,6 +239,8 @@ Projects reference media without copying it. Share the source files alongside a 
 dist/VideoEditeur.app/Contents/MacOS/VideoEditeur --smoke-export input.mp4 /tmp/output.mp4
 # Process cancellation, timeout, recovery, export cancellation, source protection
 dist/VideoEditeur.app/Contents/MacOS/VideoEditeur --smoke-services input.mp4 /tmp/video-editeur-service-checks
+# MCP stdio ↔ app bridge, LUT rendering, clip speed/ramps, beat detection and auto cut (video and music optional)
+dist/VideoEditeur.app/Contents/MacOS/VideoEditeur --check-ai-tools input.mp4 music.m4a
 # Real Whisper + Codex integration: downloads/uses models and consumes account quota
 dist/VideoEditeur.app/Contents/MacOS/VideoEditeur --smoke-generate french.mp4 /tmp/video-editeur-generation
 ```

@@ -52,7 +52,14 @@ public struct VideoClip: Codable, Equatable, Identifiable {
     public var frame: VideoFrame?
     /// Cut-away edges of the source picture; nil keeps the whole picture.
     public var crop: VideoCrop?
-    public var duration: Int64 { sourceEnd-sourceStart }
+    /// LUT colour look applied after brightness/contrast/saturation; nil in older projects.
+    public var look: ColorLook?
+    /// Constant playback speed; nil (1×) in older projects. Ignored when `speedRamp` is set.
+    public var speed: Double?
+    /// Variable speed keyframes in source time; nil for none.
+    public var speedRamp: [SpeedPoint]?
+    /// Length on the timeline: the source range played at the clip's speed.
+    public var duration: Int64 { hasSpeedChange ? speedSegments.reduce(0) { $0+$1.duration } : sourceEnd-sourceStart }
     public init(id: UUID = UUID(), path: String, duration: Int64) {
         self.id=id; self.path=path; sourceDuration=duration; sourceStart=0; sourceEnd=duration
     }
@@ -88,6 +95,8 @@ extension Project {
                 if let color=region.color,!([color.r,color.g,color.b,color.a].allSatisfy{$0.isFinite && (0...1).contains($0)}) { throw SubtitleError.invalid(L("去字背景颜色无效")) }
             }
             guard c.frame?.isValid ?? true else { throw SubtitleError.invalid(L("分屏画面位置无效")) }
+            guard c.isSpeedValid else { throw SubtitleError.invalid(L("变速参数无效：速度须在 0.1–10 倍，曲线关键帧按时间递增")) }
+            guard c.look?.isValid ?? true else { throw SubtitleError.invalid(L("LUT 调色参数无效：强度须在 0–100%")) }
             guard c.crop?.isValid ?? true else { throw SubtitleError.invalid(L("裁切范围无效：每边 0–45%，上下或左右合计不超过 90%")) }
             let e=c.effects
             guard c.gap>=0,c.gap<1_000_000_000,(c.transition == 0 || c.gap == 0),!c.path.isEmpty,c.sourceDuration>0,c.sourceStart>=0,c.sourceEnd<=c.sourceDuration,c.duration>0,
@@ -121,8 +130,9 @@ extension Project {
             for cue in cues {
                 let a=max(cue.start,oldVisible.0), b=min(cue.end,oldVisible.1)
                 guard b>a else { continue }
-                let offset=p.start-p.clip.sourceStart-before.start+before.clip.sourceStart
-                let start=max(newVisible.0,a+offset),end=min(newVisible.1,b+offset)
+                // Through source time, so clips with different speeds keep captions on the same picture.
+                func map(_ t: Int64) -> Int64 { p.start+p.clip.timelineOffset(ofSource:before.clip.sourceTime(atOffset:t-before.start)) }
+                let start=max(newVisible.0,map(a)),end=min(newVisible.1,map(b))
                 guard end>start else { continue }
                 var c=cue; c.start=start; c.end=end
                 if used.contains(c.id) { c.id=UUID() }; used.insert(c.id); mapped.append(c)
@@ -169,7 +179,8 @@ extension Project {
             throw SubtitleError.invalid(L("请将播放头放在要裁剪的视频片段内部"))
         }
         var edited=clips
-        let sourceTime=p.clip.sourceStart+time-p.start
+        let sourceTime=p.clip.sourceTime(atOffset:time-p.start)
+        guard sourceTime>p.clip.sourceStart,sourceTime<p.clip.sourceEnd else { throw SubtitleError.invalid(L("请将播放头放在要裁剪的视频片段内部")) }
         if removeBefore {
             edited[i].sourceStart=sourceTime; edited[i].effects.fadeIn=0
             edited[i].effects.fadeOut=min(edited[i].effects.fadeOut,edited[i].duration)
@@ -187,7 +198,9 @@ extension Project {
         let offset=time-p.start
         guard offset>p.clip.transition,offset<p.clip.duration-(placements.indices.contains(i+1) ? placements[i+1].clip.transition : 0) else { throw SubtitleError.invalid(L("请在片段内部、叠化区域以外分割")) }
         var a=p.clip,b=p.clip
-        a.sourceEnd=a.sourceStart+offset; a.effects.fadeOut=0; a.effects.fadeIn=min(a.effects.fadeIn,a.duration)
+        a.sourceEnd=p.clip.sourceTime(atOffset:offset)
+        guard a.sourceEnd>a.sourceStart,a.sourceEnd<p.clip.sourceEnd else { throw SubtitleError.invalid(L("请在片段内部、叠化区域以外分割")) }
+        a.effects.fadeOut=0; a.effects.fadeIn=min(a.effects.fadeIn,a.duration)
         b.id=UUID(); b.sourceStart=a.sourceEnd; b.transition=0; b.timelineGap=nil; b.effects.fadeIn=0; b.effects.fadeOut=min(b.effects.fadeOut,b.duration)
         var edited=clips; edited.replaceSubrange(i...i,with:[a,b])
         return try replacingClips(edited,origins:[b.id:a.id])

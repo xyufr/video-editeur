@@ -78,3 +78,6 @@ open dist/VideoEditeur.app
 
 - MP4 封面：工程可选 `cover`（时间轴帧或本地图片，图片优先），导出时以 iTunes `covr` 写入；AVAssetWriter 需 M4V 类型才写该元数据，写完将主品牌改为 `mp42`。帧封面与导出共用 `EditedAsset` 渲染（含字幕）。 可选 `replacesPicture` 仅对图片封面生效：合成器以适配加黑边绘制图片代替全部视频轨道，再叠加字幕，声音不变。
 - 导出码率由 `ExportBitRate` 决定：跟随源视频码率（×1.5，分屏叠加），介于每像素下限与原固定码率上限之间，不要恢复与内容无关的固定码率。 导出关键帧间隔上限 5 s。“换封面照片” 将图片编码为整段静态画面、音频直通复制（`CoverArt.replaceCover`），不覆盖源文件。 替换整段画面时用静态画面码率与 30 s 关键帧；内嵌封面最长边 1280。
+
+- 自动卡点：`SubtitleCore/BeatDetection.swift` 做本地节拍检测（起音包络 + 自相关测速 + 动态规划跟踪）和 `cuttingToBeat`（主轨片段首尾相接、只缩短到节拍点、移除叠化，经 `replacingClips` 重映射字幕）；`BeatSync.swift` 解码音乐并缓存。LUT：`ColorLook.swift`（内置风格、`.cube` 3D/1D 解析，片段可选 `look`），合成器在亮度/对比/饱和之后、去字之前用 `CIColorCubeWithColorSpace`（sRGB）应用，HDR 高光被立方体截断。MCP/AI：工具词汇集中在 `SubtitleCore/AgentTools.swift`；`AgentBridge.swift` 中 `--mcp` stdio 服务器经 0600 Unix 套接字转发给已打开应用（需在 AI 菜单开启），编辑走 `agentCommit`（预检锁定，不弹窗）；`AIEdit.swift` 复用设置中的 Codex/Claude（只读、JSON schema），只接受白名单编辑操作并合为一步撤销。
+- 单片段变速：`SubtitleCore/ClipSpeed.swift`，片段可选 `speed`（0.1–10）或 `speedRamp`（按源时间的关键帧，二者互斥），旧工程为 1×。`duration` 为变速后时间轴长度，`sourceLength` 为源长度；时间换算统一用 `sourceTime(atOffset:)` / `timelineOffset(ofSource:)`，拖动边缘用 `movingStart`/`movingEnd`。曲线按固定源时间网格离散为 `speedSegments`（40–200 ms），合成时先按源长度插入再逐段 `scaleTimeRange`（音视频同步），分割后两段之和保持原长。

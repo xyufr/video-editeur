@@ -5,8 +5,17 @@ import SubtitleCore
 
 struct LocalVideoEntry {
     let url: URL
+    let standardizedURL: URL
     let duration: Int64
     let image: CGImage?
+    let thumbnail: NSImage?
+    init(url: URL, duration: Int64, image: CGImage?) {
+        self.url=url
+        self.standardizedURL=url.standardizedFileURL
+        self.duration=duration
+        self.image=image
+        self.thumbnail=image.map { NSImage(cgImage:$0,size:NSSize(width:$0.width,height:$0.height)) }
+    }
 }
 final class LocalVideoScan {
     private let lock=NSLock()
@@ -36,6 +45,8 @@ final class LocalVideoScan {
                 guard seconds.isFinite,seconds>0,seconds<1e9 else { return }
                 let generator=AVAssetImageGenerator(asset:asset)
                 generator.appliesPreferredTrackTransform=true; generator.maximumSize=CGSize(width:240,height:160)
+                generator.requestedTimeToleranceBefore=CMTime(value:1,timescale:2)
+                generator.requestedTimeToleranceAfter=CMTime(value:1,timescale:2)
                 let image=try? generator.copyCGImage(at:.zero,actualTime:nil)
                 result.append(LocalVideoEntry(url:url,duration:Int64(seconds*1000),image:image))
             }
@@ -81,14 +92,26 @@ extension EditorController {
         selectedLocalVideo=sender.fileURL; updateMediaGridSelection()
     }
     func refreshLocalLibraryGrid() {
-        for view in mediaGrid.subviews { view.removeFromSuperview() }; mediaGrid.cards=[]
         let query=mediaSearch.stringValue.trimmingCharacters(in:.whitespacesAndNewlines)
-        for entry in localLibraryEntries where query.isEmpty || entry.url.lastPathComponent.localizedCaseInsensitiveContains(query) {
+        let addedURLs=Set(project.allClips.map { URL(fileURLWithPath:$0.path).standardizedFileURL })
+        let filtered=localLibraryEntries.filter { query.isEmpty || $0.url.lastPathComponent.localizedCaseInsensitiveContains(query) }
+        let signature=MediaGridSignature.local(
+            items:filtered.map { MediaGridSignature.LocalItem(path:$0.url.path,duration:$0.duration,isAdded:addedURLs.contains($0.standardizedURL)) },
+            message:filtered.isEmpty ? (query.isEmpty ? localLibraryMessage : L("没有匹配的视频")) : "",
+            busy:busy
+        )
+        if mediaGridSignature == signature {
+            updateMediaGridSelection()
+            return
+        }
+        mediaGridSignature=signature
+        for view in mediaGrid.subviews { view.removeFromSuperview() }; mediaGrid.cards=[]
+        for entry in filtered {
             let card=MediaCard(); card.fileURL=entry.url; card.filename=entry.url.lastPathComponent
             card.identifier=NSUserInterfaceItemIdentifier(entry.url.path)
             card.duration=String(format:"%02lld:%02lld",entry.duration/60000,(entry.duration/1000)%60)
-            card.thumbnail=entry.image.map { NSImage(cgImage:$0,size:.zero) }
-            card.isAdded=project.allClips.contains { URL(fileURLWithPath:$0.path).standardizedFileURL == entry.url.standardizedFileURL }
+            card.thumbnail=entry.thumbnail
+            card.isAdded=addedURLs.contains(entry.standardizedURL)
             card.isBordered=false; card.title=card.filename; card.toolTip=entry.url.path
             card.setAccessibilityLabel(card.filename+", "+card.duration)
             card.isEnabled = !busy; card.target=self; card.action=#selector(localVideoClicked(_:))

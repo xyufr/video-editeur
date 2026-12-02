@@ -794,5 +794,157 @@ check("Exported subtitle files: one per language with cues, export speed applied
           files[1].cues.count == 1,files[1].cues[0].end == 5000 else { return false }
     return p.removingSubtitleLanguage(.zh).subtitleFiles().map(\.language) == [.fr]
 }
+check("Active cue lookup matches displayedCues ordering and hidden-track filtering") {
+    var q=Project(); q.duration=100_000
+    var visibleTrack=TextTrack(name:"Visible"), hiddenTrack=TextTrack(name:"Hidden"); hiddenTrack.hidden=true
+    q.textTracks=[visibleTrack,hiddenTrack]
+    var cues: [Cue]=[]
+    for i in 0..<200 {
+        let start=Int64(i*400), end=start+350
+        cues.append(Cue(language:.zh,start:start,end:end,text:"中\(i)"))
+        cues.append(Cue(language:.fr,start:start,end:end,text:"Fr \(i)"))
+        cues.append(Cue(language:.en,start:start,end:end,text:"En \(i)"))
+    }
+    cues.append(Cue(language:.zh,start:2000,end:2350,text:"Track",trackID:visibleTrack.id))
+    cues.append(Cue(language:.zh,start:2000,end:2350,text:"Hidden",trackID:hiddenTrack.id))
+    q.cues=cues; q.showEnglish=false
+    try q.validate()
+    let active=q.active(at:2100)
+    let expected=q.displayedCues.filter { $0.start <= 2100 && 2100 < $0.end }
+    var dupTrack=q; dupTrack.textTracks=[visibleTrack,visibleTrack]
+    var missingTrack=q; missingTrack.cues.append(Cue(language:.zh,start:90_000,end:91_000,text:"Bad",trackID:UUID()))
+    return active == expected && active.count == 3 && active.map(\.language) == [.fr,.zh,.zh]
+        && rejects { try dupTrack.validate() } && rejects { try missingTrack.validate() }
+}
+
+check("Beat detector finds a 120 BPM click track and its beat times") {
+    let rate=22050.0; var samples=[Float](repeating:0,count:Int(rate*12))
+    var seed: UInt32=7
+    for i in samples.indices { seed=seed &* 1664525 &+ 1013904223; samples[i]=Float(Int(seed>>16)%2000-1000)/40000 }
+    var clicks: [Int64]=[]
+    for k in 0..<24 {
+        let start=Int((0.25+Double(k)*0.5)*rate); clicks.append(Int64((0.25+Double(k)*0.5)*1000))
+        for j in 0..<Int(rate*0.03) where start+j<samples.count { samples[start+j]+=Float(sin(Double(j)*0.9))*Float(exp(-Double(j)/200)) }
+    }
+    guard let result=BeatDetector.analyze(samples:samples,sampleRate:rate),abs(result.bpm-120)<2 else { return false }
+    let matched=result.beats.filter { beat in clicks.contains { abs($0-beat)<=40 } }.count
+    return matched>=20 && result.beats.count<=26
+}
+check("Silence has no beats") { BeatDetector.analyze(samples:[Float](repeating:0,count:22050*4),sampleRate:22050) == nil }
+check("Auto cut to beat lands cuts on beats, keeps captions with clips and respects locks") {
+    var q=try Project().replacingClips([VideoClip(path:"/a.mov",duration:5300),VideoClip(path:"/b.mov",duration:2100),VideoClip(path:"/c.mov",duration:700)])
+    q.cues=[Cue(language:.fr,start:5400,end:6000,text:"b")]
+    let points=Project.cutPoints(beats:stride(from:Int64(0),to:20_000,by:500).map{$0},every:2)
+    guard points.prefix(3) == [0,1000,2000] else { return false }
+    let (cut,aligned)=try q.cuttingToBeat(points)
+    let ends=cut.placements.map(\.end)
+    // c (700 ms) cannot reach the next beat and keeps its length.
+    guard aligned == 2,ends == [5000,7000,7700],cut.clips[1].sourceStart == 0,cut.cues.first?.start == 5100 else { return false }
+    let (montage,_)=try q.cuttingToBeat(points,maxPointsPerClip:1)
+    var locked=q; locked.lockVideoTrack=true
+    return montage.placements.map(\.end) == [1000,2000,2700] && rejects { _ = try locked.cuttingToBeat(points) }
+}
+check("Cube LUT parser reads 3D and 1D tables, rejects bad files and resamples large cubes") {
+    var text="TITLE \"t\"\n# comment\nLUT_3D_SIZE 2\nDOMAIN_MIN 0 0 0\nDOMAIN_MAX 1 1 1\n"
+    for b in 0..<2 { for g in 0..<2 { for r in 0..<2 { text+="\(1-r) \(g) \(b)\n" } } }
+    let lut=try CubeLUT.parse(text)
+    guard lut.size == 2,lut.data.count == 32,lut.data[0] == 1,lut.data[4] == 0,abs(lut.sample(SIMD3(0.25,0.5,1)).x-0.75)<1e-9 else { return false }
+    let oneD=try CubeLUT.parse("LUT_1D_SIZE 2\n0 0 0\n0.5 1 1\n")
+    guard oneD.size == 33,abs(oneD.sample(SIMD3(1,0.5,0)).x-0.5)<1e-6,abs(oneD.sample(SIMD3(1,0.5,0)).y-0.5)<1e-6 else { return false }
+    var big="LUT_3D_SIZE 65\n"; for b in 0..<65 { for g in 0..<65 { for r in 0..<65 { big+="\(Double(r)/64) \(Double(g)/64) \(Double(b)/64)\n" } } }
+    let resampled=try CubeLUT.parse(big)
+    return resampled.size == 33 && abs(resampled.sample(SIMD3(0.3,0.6,0.9)).z-0.9)<1e-3
+        && rejects { _ = try CubeLUT.parse("LUT_3D_SIZE 2\n0 0 0\n") } && rejects { _ = try CubeLUT.parse("LUT_3D_SIZE 2\nDOMAIN_MAX 2 2 2\n") }
+}
+check("Built-in looks stay in range and black-and-white has no colour") {
+    BuiltInLook.allCases.allSatisfy { look in
+        let lut=CubeLUT.bake(look,size:9); return lut.data.allSatisfy { $0>=0 && $0<=1 }
+    } && { let c=BuiltInLook.blackWhite.map(SIMD3(0.9,0.2,0.1)); return c.x == c.y && c.y == c.z }()
+}
+check("Clip looks persist, copy through splits and old projects decode without one") {
+    var q=try Project().replacingClips([VideoClip(path:"/a.mov",duration:4000)])
+    var clips=q.clips; clips[0].look=ColorLook(builtIn:.tealOrange,intensity:0.6); q=try q.replacingClips(clips)
+    let split=try q.splittingClip(q.clips[0].id,at:2000)
+    var bad=q; bad.videoClips![0].look=ColorLook(builtIn:.vivid,intensity:1.5)
+    var data=try JSONSerialization.jsonObject(with:JSONEncoder().encode(q)) as! [String:Any]
+    var list=data["videoClips"] as! [[String:Any]]; list[0].removeValue(forKey:"look"); data["videoClips"]=list
+    let legacy=try JSONDecoder().decode(Project.self,from:JSONSerialization.data(withJSONObject:data))
+    return try JSONDecoder().decode(Project.self,from:JSONEncoder().encode(q)) == q && split.clips.allSatisfy { $0.look == q.clips[0].look }
+        && legacy.clips[0].look == nil && rejects { try bad.validate() }
+}
+check("Agent tools edit through validated project operations") {
+    var q=try Project().replacingClips([VideoClip(path:"/a.mov",duration:4000),VideoClip(path:"/b.mov",duration:3000)])
+    q.cues=[Cue(language:.fr,start:4500,end:5000,text:"Salut")]
+    let a=q.clips[0].id.uuidString,b=q.clips[1].id.uuidString
+    q=try AgentTools.apply("add_subtitle",["language":"zh","start_ms":100,"end_ms":900,"text":"你好\n世界"],to:q).project
+    guard q.cues.contains(where:{ $0.text == "你好，世界" }) else { return false }
+    q=try AgentTools.apply("set_look",["clip_ids":["all"],"look":"warmFilm","intensity":0.5],to:q).project
+    guard q.clips.allSatisfy({ $0.look == ColorLook(builtIn:.warmFilm,intensity:0.5) }) else { return false }
+    q=try AgentTools.apply("move_clip",["clip_id":b,"index":0],to:q).project
+    guard q.clips.first?.id.uuidString == b,q.cues.first(where:{ $0.language == .fr })?.start == 500 else { return false }
+    q=try AgentTools.apply("delete_clip",["clip_id":a],to:q).project
+    let summary=AgentTools.summary(q,playhead:10)
+    return q.duration == 3000 && (summary["main_track"] as? [Any])?.count == 1
+        && rejects { _ = try AgentTools.apply("add_subtitle",["language":"fr","start_ms":400,"end_ms":800,"text":"x"],to:q) }
+        && rejects { _ = try AgentTools.apply("set_look",["clip_ids":["all"],"look":"/etc/passwd"],to:q) }
+        && rejects { _ = try AgentTools.apply("rm_rf",[:],to:q) }
+        && JSONSerialization.isValidJSONObject(["tools":AgentTools.definitions]) && JSONSerialization.isValidJSONObject(summary)
+}
+
+check("Clip speed changes timeline length and carries captions and later clips") {
+    var q=try Project().replacingClips([VideoClip(path:"/a.mov",duration:4000),VideoClip(path:"/b.mov",duration:2000)])
+    q.cues=[Cue(language:.fr,start:2000,end:3000,text:"a"),Cue(language:.fr,start:4500,end:5000,text:"b")]
+    var clips=q.clips; clips[0]=clips[0].withSpeed(2); let fast=try q.replacingClips(clips)
+    clips=q.clips; clips[0]=clips[0].withSpeed(0.5); let slow=try q.replacingClips(clips)
+    guard fast.duration == 4000,fast.cues.map(\.start) == [1000,2500],fast.cues.map(\.end) == [1500,3000],
+          slow.duration == 10000,slow.cues.map(\.start) == [4000,8500] else { return false }
+    // Split and trim at the playhead keep the speed and land on the right source frame.
+    let split=try fast.splittingClip(fast.clips[0].id,at:500)
+    let trimmed=try fast.trimmingClip(fast.clips[0].id,at:1000,removeBefore:true)
+    var bad=q; bad.videoClips![0].speed=20
+    return split.clips[0].sourceEnd == 1000 && split.clips[1].speed == 2 && split.duration == 4000
+        && trimmed.clips[0].sourceStart == 2000 && trimmed.cues.first?.start == 0 && rejects { try bad.validate() }
+}
+check("Speed ramp maps source and timeline consistently and survives splits") {
+    let base=VideoClip(path:"/a.mov",duration:6000)
+    var all=true
+    for preset in SpeedRampPreset.allCases {
+        let clip=base.withRamp(preset.points(sourceStart:0,sourceEnd:6000))
+        guard clip.isSpeedValid,clip.duration == clip.speedSegments.reduce(0,{ $0+$1.duration }) else { return false }
+        for o in stride(from:Int64(0),to:clip.duration,by:97) where abs(clip.timelineOffset(ofSource:clip.sourceTime(atOffset:o))-o)>3 { all=false }
+    }
+    let hero=base.withRamp(SpeedRampPreset.hero.points(sourceStart:0,sourceEnd:6000))
+    guard all,hero.duration>4000,hero.speed(atSource:3000) == 0.25 else { return false }
+    var q=try Project().replacingClips([hero])
+    q.cues=[Cue(language:.fr,start:1000,end:2000,text:"x")]
+    let split=try q.splittingClip(hero.id,at:hero.duration/2)
+    var unsorted=hero; unsorted.speedRamp=[SpeedPoint(time:3000,speed:1),SpeedPoint(time:1000,speed:2)]
+    var layered=try Project().replacingClips([VideoClip(path:"/m.mov",duration:20000)]).replacingLayers([VideoLayer(clip:hero,start:1000)])
+    layered=try layered.cuttingLayer(hero.id,at:1000+hero.duration/3)
+    return abs(split.duration-q.duration)<=3 && split.clips.allSatisfy { $0.speedRamp == hero.speedRamp } && split.cues.first?.start == 1000
+        && !unsorted.isSpeedValid && layered.layers.count == 2 && layered.layers[1].start == layered.layers[0].end
+}
+check("Old projects without speed fields keep their timing") {
+    var q=try Project().replacingClips([VideoClip(path:"/a.mov",duration:3000)])
+    var data=try JSONSerialization.jsonObject(with:JSONEncoder().encode(q)) as! [String:Any]
+    var list=data["videoClips"] as! [[String:Any]]; list[0].removeValue(forKey:"speed"); list[0].removeValue(forKey:"speedRamp"); data["videoClips"]=list
+    let legacy=try JSONDecoder().decode(Project.self,from:JSONSerialization.data(withJSONObject:data))
+    q.videoClips![0]=q.clips[0].withSpeed(1.5)
+    let saved=try JSONDecoder().decode(Project.self,from:JSONEncoder().encode(q))
+    return legacy.clips[0].speed == nil && legacy.duration == 3000 && !legacy.clips[0].hasSpeedChange && saved.clips[0].speed == 1.5
+}
+check("Agent speed tools set constant speed and ramps") {
+    var q=try Project().replacingClips([VideoClip(path:"/a.mov",duration:4000)])
+    let id=q.clips[0].id.uuidString
+    q=try AgentTools.apply("set_speed",["clip_ids":[id],"speed":2],to:q).project
+    guard q.duration == 2000 else { return false }
+    q=try AgentTools.apply("set_speed_ramp",["clip_id":id,"preset":"bulletTime"],to:q).project
+    guard q.clips[0].speed == nil,q.clips[0].speedRamp?.count == 6 else { return false }
+    q=try AgentTools.apply("set_speed_ramp",["clip_id":id,"points":[["source_ms":0,"speed":1],["source_ms":4000,"speed":4]]],to:q).project
+    let ramped=q.clips[0]
+    q=try AgentTools.apply("set_speed_ramp",["clip_id":id,"remove":true],to:q).project
+    return ramped.speed(atSource:2000) == 2.5 && q.duration == 4000
+        && rejects { _ = try AgentTools.apply("set_speed",["clip_ids":[id],"speed":50],to:q) }
+}
 print("\(passed) passed, \(failures) failed")
 exit(failures == 0 ? 0:1)

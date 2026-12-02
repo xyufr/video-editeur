@@ -237,26 +237,34 @@ final class GenerationJob {
     }
     /// Both models read the same skill-based prompt and leave `{"translations":[...]}` at `output`.
     private func translate(prompt: String, schema: String, schemaFile: URL, output: URL) throws {
+        try Self.runStructured(tools:tools,runner:runner,directory:directory,prompt:prompt,schema:schema,schemaFile:schemaFile,output:output)
+    }
+    /// Runs the configured model (Codex or Claude CLI) read-only and leaves JSON matching `schema` at `output`.
+    /// Also used by AI.
+    static func runStructured(tools: ToolSettings, runner: CommandRunner, directory: URL, prompt: String, schema: String, schemaFile: URL, output: URL, timeout: TimeInterval = 600, aiEdit: Bool = false) throws {
+        let retry=aiEdit ? L("AI 失败，请重试") : L("翻译失败，请重试")
         switch tools.model {
         case .codex:
-            _ = try runner.run(tools.codex,["exec","--skip-git-repo-check","--ephemeral","--sandbox","read-only","--color","never","--output-schema",schemaFile.path,"-o",output.path,"-"],directory:directory,stdin:prompt,timeout:600)
+            _ = try runner.run(tools.codex,["exec","--skip-git-repo-check","--ephemeral","--sandbox","read-only","--color","never","--output-schema",schemaFile.path,"-o",output.path,"-"],directory:directory,stdin:prompt,timeout:timeout)
         case .claude:
             let raw=directory.appendingPathComponent(output.deletingPathExtension().lastPathComponent+".claude.json")
             // Claude exits non-zero on account errors and reports the reason in its stdout JSON.
             var runError: Error?
             var args=["-p","--output-format","json","--json-schema",schema,"--tools","","--strict-mcp-config","--no-session-persistence"]
             if tools.claudeModel != .standard { args += ["--model",tools.claudeModel.rawValue] }
-            do { _ = try runner.run(tools.claude,args,directory:directory,stdin:prompt,stdoutFile:raw,timeout:600) }
+            do { _ = try runner.run(tools.claude,args,directory:directory,stdin:prompt,stdoutFile:raw,timeout:timeout) }
             catch { if runner.isCancelled { throw error }; runError=error }
             let result=(try? Data(contentsOf:raw)).flatMap { try? JSONSerialization.jsonObject(with:$0) as? [String:Any] }
             if runError != nil || result?["is_error"] as? Bool == true {
-                guard let message=result?["result"] as? String, !message.isEmpty else { throw runError ?? SubtitleError.invalid(L("翻译失败，请重试")) }
-                let hint=message.localizedCaseInsensitiveContains("login") ? "\n"+L("请在终端运行 claude 并使用 /login 登录后重试。") : ""
-                throw SubtitleError.invalid(L("Claude 翻译失败：{0}{1}\n日志：{2}", [message, hint, raw.path]))
+                guard let message=result?["result"] as? String, !message.isEmpty else { throw runError ?? SubtitleError.invalid(retry) }
+                // Expired or missing sign-in shows up as "login", "authenticate", "OAuth" or "expired".
+                let signIn=["login","authenticat","oauth","expired","unauthorized","401"].contains { message.localizedCaseInsensitiveContains($0) }
+                let hint=signIn ? "\n"+L("请在“AI › AI 账户…”中登录 Claude 后重试。") : ""
+                throw SubtitleError.invalid(aiEdit ? L("AI（Claude）失败：{0}{1}\n日志：{2}", [message, hint, raw.path]) : L("Claude 翻译失败：{0}{1}\n日志：{2}", [message, hint, raw.path]))
             }
             var structured=result?["structured_output"]
             if structured == nil, let text=result?["result"] as? String { structured=try? JSONSerialization.jsonObject(with:Data(text.utf8)) }
-            guard let structured, JSONSerialization.isValidJSONObject(structured) else { throw SubtitleError.invalid(L("翻译失败，请重试")) }
+            guard let structured, JSONSerialization.isValidJSONObject(structured) else { throw SubtitleError.invalid(retry) }
             try JSONSerialization.data(withJSONObject:structured).write(to:output,options:.atomic)
         }
     }

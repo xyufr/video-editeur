@@ -239,13 +239,14 @@ extension Project {
             let cut=member.end-target
             if let i=layerValues.firstIndex(where:{ $0.id == member.clip }) {
                 guard !layerValues[i].isLocked else { throw SubtitleError.invalid(L("视频轨道已锁定，请先解锁")) }
-                layerValues[i].clip.sourceEnd-=cut
+                layerValues[i].clip=layerValues[i].clip.movingEnd(by:-cut)
                 layerValues[i].clip.effects.fadeOut=min(layerValues[i].clip.effects.fadeOut,layerValues[i].clip.duration-layerValues[i].clip.effects.fadeIn)
             } else if let i=mainClips.firstIndex(where:{ $0.id == member.clip }) {
                 guard !isVideoLocked else { throw SubtitleError.invalid(L("视频轨道已锁定，请先解锁")) }
-                mainClips[i].sourceEnd-=cut
+                let before=mainClips[i].duration
+                mainClips[i]=mainClips[i].movingEnd(by:-cut)
                 mainClips[i].effects.fadeOut=min(mainClips[i].effects.fadeOut,mainClips[i].duration-mainClips[i].effects.fadeIn)
-                if i+1<mainClips.count { mainClips[i+1].timelineGap=mainClips[i+1].gap+cut }
+                if i+1<mainClips.count { mainClips[i+1].timelineGap=mainClips[i+1].gap+before-mainClips[i].duration }
             }
         }
         if mainClips != clips { next=try next.replacingClips(mainClips) }
