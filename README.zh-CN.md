@@ -27,7 +27,7 @@ open dist/VideoEditeur.app
 ## 使用
 
 1. **导入视频**或将 MP4/MOV 拖入中间预览区。这会开始新工程；向当前工程追加视频或音乐请用素材页的 **添加素材**（支持多选）或菜单「视频剪辑 → 添加素材…」（⌘I）。
-2. 点击 **生成字幕**，在弹窗中选择视频语言（**法语 / 英语**）和目标语言（**中文 / 英语 / 法语**），新工程默认 **法语 → 中文**。源目标相同时只转写，不重复生成字幕。应用本地 Whisper 转写后，通过已登录的 Codex 和新多语言 skill 翻译；可取消和重试，切换语言会新建独立任务，避免混用旧缓存。语言组合随工程保存，时间轴和预览开关按所选语言显示。
+2. 点击 **生成字幕**，在弹窗中选择视频语言（**法语 / 英语**）和目标语言（**中文 / 英语 / 法语**），新工程默认 **法语 → 中文**。源目标相同时只转写，不重复生成字幕。应用本地 Whisper 转写后，通过设置中所选并已登录的模型（**Codex** 或 **Claude**）按内置多语言 skill 翻译；可取消和重试，切换语言会新建独立任务，避免混用旧缓存。语言组合随工程保存，时间轴和预览开关按所选语言显示。
 3. 左下「素材 / 字幕」切换列表分类：素材页显示视频和音乐素材，字幕页按法语、中文和文字轨道显示名称及条数，不再逐句列出字幕。点击字幕轨道可定位其中当前时刻或第一条字幕；时间轴片段和预览文字可选中具体字幕；选中的字幕、文字或视频片段所在轨道行会高亮，轨道名变白并在左侧显示强调色竖条。点击时间轴左侧轨道名可选中该行播放位置处的片段，没有则选中第一个片段。右侧编辑文字、起止秒数、字体、字号、颜色、描边、背景和位置；数值修改后按回车提交。
 4. 时间轴中拖动字幕改变时间，拖动左右边缘改变时长；同语言字幕不重叠。在字幕或文字轨道行的空白处双击，可在该时间添加一条字幕（最长两秒，不超过下一条），并自动选中以便在右侧输入；锁定或隐藏的行不能添加。预览中拖动文字改变位置，拖动选中框四个角的手柄改变字号，左右中点手柄调整文本框宽度与换行（字号保持不变）；拖动过程中右侧属性实时更新，松开鼠标后一次撤销即可恢复整次拖动。底部滑块缩放时间轴。
 5. 在左侧字幕页选中对应轨道，再点 **添加**，在播放头位置新增最多两秒字幕；垃圾桶删除当前选中的单条字幕；素材页的 **添加素材** 用于追加视频或音乐。支持 `⌘Z` / `⇧⌘Z`。
@@ -43,10 +43,13 @@ open dist/VideoEditeur.app
 
 - ffmpeg：默认 `/opt/homebrew/bin/ffmpeg`，只用来提取音频，不需要 libass。
 - Python：默认 `/opt/homebrew/anaconda3/bin/python3`，需 `mlx-whisper` 或 `faster-whisper`。
-- Codex：优先使用有效的已配置路径；失效后自动查找 `/Applications`、`~/Applications` 中 ChatGPT/Codex 应用的新旧目录、PATH 及常见 CLI 安装位置。设置显示检测结果，未找到时仍提示手动配置。需预先登录；沿用默认模型与登录，不需 API Key。
-- Skill：默认 `~/.codex/skills/video-generate-fr-zh-subtitles`，需要 `SKILL.md` 和 `scripts/transcribe_srt.py`。
+- 模型：选择 **Codex** 或 **Claude**，路径输入框随所选模型切换，两者各自保存路径。字幕翻译和 AI 剪辑共用此选择（也可在 **AI › AI 账户…** 中切换，见“AI 账户”）。旧版本保存的设置保持 Codex。
+  - Claude：优先使用可执行的已配置路径；否则在 PATH、Homebrew、`~/.local/bin`、`~/.claude/local` 和 `~/.npm-global/bin` 中查找 `claude`。以 `claude -p` 运行，禁用全部工具并按 JSON schema 返回。选中 Claude 时可再选 Claude 模型：**默认**（命令行当前默认，不传 `--model`）、**Opus**、**Sonnet** 或 **Haiku**。
+  - Codex：优先使用可执行的已配置路径；失效后自动查找 `/Applications`、`~/Applications` 中 ChatGPT/Codex 应用的新旧目录、PATH 及常见 CLI 安装位置。
+  - 设置显示检测结果，未找到时提示手动配置。需预先在对应命令行工具中登录；沿用默认登录，不需 API Key。
+- 字幕 Skill：默认使用应用内置的 `Contents/Resources/SubtitleSkill`（源码 `Assets/Skills/video-generate-multilingual-subtitles`），两种模型都读取其中 `SKILL.md` 的翻译规则；需要 `SKILL.md` 和 `scripts/transcribe_srt.py`。
 
-语音转写在本机执行，首次使用可能下载 Whisper 模型。字幕文本发送给 Codex 在线翻译，占用对应账户额度；原视频和音频不发送给 Codex。Codex 以只读模式运行，只返回带 ID 的结构化翻译，不负责执行音视频命令。
+语音转写在本机执行，首次使用可能下载 Whisper 模型。字幕文本发送给所选模型（Codex 或 Claude）在线翻译，占用对应账户额度；原视频和音频不会发送。Codex 以只读模式运行，Claude 禁用全部工具运行，两者都只返回带 ID 的结构化翻译，不执行音视频命令。
 
 MLX 优先，失败后尝试 faster-whisper。独立应用正常启动时可访问 Metal；不要把应用的 MLX/视频导出测试放入屏蔽 GPU 或系统媒体服务的沙箱。
 
@@ -62,7 +65,9 @@ MLX 优先，失败后尝试 faster-whisper。独立应用正常启动时可访�
 dist/VideoEditeur.app/Contents/MacOS/VideoEditeur --smoke-export input.mp4 /tmp/output.mp4
 # 子进程取消、超时、失败恢复、导出取消与源文件保护
 dist/VideoEditeur.app/Contents/MacOS/VideoEditeur --smoke-services input.mp4 /tmp/video-editeur-service-checks
-# 真实 Whisper + Codex 集成测试，会使用模型与账户额度
+# MCP stdio ↔ 应用桥接、LUT 渲染、片段变速/曲线、音乐波形、节拍检测与自动卡点、AI Vision（媒体参数均可省略）
+dist/VideoEditeur.app/Contents/MacOS/VideoEditeur --check-ai-tools input.mp4 music.m4a footage.mp4
+# 真实 Whisper + 所选模型（Codex 或 Claude）翻译的集成测试，会使用模型与账户额度
 dist/VideoEditeur.app/Contents/MacOS/VideoEditeur --smoke-generate french.mp4 /tmp/video-editeur-generation
 ```
 
@@ -72,8 +77,8 @@ dist/VideoEditeur.app/Contents/MacOS/VideoEditeur --smoke-generate french.mp4 /t
 
 ## 代码结构
 
-- `SubtitleCore`：版本化工程、字幕与音乐模型、视频剪辑时间映射、SRT、译文合并、坐标计算与界面本地化。
-- `VideoEditeur`：AppKit 控制器、时间轴、共用文字渲染、自定义 AVVideoCompositing、H.264/AAC、HEVC 10-bit 导出，以及本机工具任务。
+- `SubtitleCore`：版本化工程、字幕与音乐模型、视频剪辑时间映射与变速、SRT、译文合并、坐标计算、节拍检测、LUT 解析、画面搜索与高光评分、AI/MCP 工具定义与界面本地化。
+- `VideoEditeur`：AppKit 控制器、时间轴、共用文字渲染、自定义 AVVideoCompositing、H.264/AAC、HEVC 10-bit 导出、本机工具任务（Whisper、Codex/Claude）、Apple Vision 画面分析、MCP 桥接与 AI 剪辑。
 - `Tests/CoreChecks`：不依赖网络和账户的核心测试。
 
 字幕时间采用整数毫秒和半开区间 `[start, end)`。源转写和译文通过稳定 UUID 对应，法中轨道分别编辑；导出捕获工程快照。画面应用源视频旋转变换，尺寸调整到最近的偶数以满足 H.264 编码要求。

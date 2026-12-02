@@ -291,9 +291,9 @@ Transcription runs locally and may download a Whisper model on first use. Subtit
 
 MLX is tried first, with faster-whisper as fallback. MLX and video export checks need access to Metal and system media services; a restricted sandbox can prevent these checks from running correctly.
 
-Recovery data, task logs, temporary audio, and internal SRT files live in `~/Library/Application Support/VideoEditeur/`. Relaunching restores the previous project. Interrupted generation retains batch caches for continuation. Manual edits start a new task so retries do not overwrite them. Unnamed projects are archived under `Recovered Projects/` before switching videos. Task caches are not automatically removed; you can clean `Jobs/` when no task is running.
+Recovery data, task logs, temporary audio, and internal SRT files live in `~/Library/Application Support/VideoEditeur/`. Each launch starts a blank project; previous projects and generation tasks are not restored automatically. Open a saved `.frzh`, or `Recovery.frzh` in that folder, with **Open Project** (`⇧⌘O`). Interrupted generation retains batch caches for continuation. Manual edits start a new task so retries do not overwrite them. Unnamed projects are archived under `Recovered Projects/` before switching videos. Task caches are not automatically removed; you can clean `Jobs/` when no task is running.
 
-Projects reference media without copying it. Share the source files alongside a `.frzh` project. Inputs must be decodable by AVFoundation. This version exports burned-in video only, with no standalone subtitle-export button. It does not include picture-in-picture layers, per-clip speed ramps, keyframes, or soft-subtitle muxing.
+Projects reference media without copying it. Share the source files alongside a `.frzh` project. Inputs must be decodable by AVFoundation. Subtitles are burned into the video; SRT files can be exported with the video or on their own (see “Subtitle files with the video”). Per-clip speed and speed ramps are supported (see “Clip speed and speed ramps”). It does not include picture-in-picture layers, general keyframe animation, or soft-subtitle muxing.
 
 ## Building and verification
 
@@ -308,7 +308,7 @@ dist/VideoEditeur.app/Contents/MacOS/VideoEditeur --smoke-export input.mp4 /tmp/
 dist/VideoEditeur.app/Contents/MacOS/VideoEditeur --smoke-services input.mp4 /tmp/video-editeur-service-checks
 # MCP stdio ↔ app bridge, LUT rendering, clip speed/ramps, music waveform, beat detection and auto cut, AI Vision (all media optional)
 dist/VideoEditeur.app/Contents/MacOS/VideoEditeur --check-ai-tools input.mp4 music.m4a footage.mp4
-# Real Whisper + Codex integration: downloads/uses models and consumes account quota
+# Real Whisper + translation with the selected model (Codex or Claude): downloads/uses models and consumes account quota
 dist/VideoEditeur.app/Contents/MacOS/VideoEditeur --smoke-generate french.mp4 /tmp/video-editeur-generation
 ```
 
@@ -320,8 +320,8 @@ See [VALIDATION.md](VALIDATION.md) for recorded results and limitations. Real ge
 
 ## Code structure and contribution notes
 
-- `Sources/SubtitleCore`: versioned projects, subtitle/music models, clip time mapping, SRT, translation merging, geometry, and interface localization.
-- `Sources/VideoEditeur`: AppKit controllers, timeline, shared text rendering, custom AVVideoCompositing, H.264/AAC and 10-bit HEVC export, and local tool tasks.
+- `Sources/SubtitleCore`: versioned projects, subtitle/music models, clip time mapping and speed, SRT, translation merging, geometry, beat detection, LUT parsing, footage search and highlight scoring, AI/MCP tool definitions, and interface localization.
+- `Sources/VideoEditeur`: AppKit controllers, timeline, shared text rendering, custom AVVideoCompositing, H.264/AAC and 10-bit HEVC export, local tool tasks (Whisper, Codex/Claude), Apple Vision footage analysis, the MCP bridge and AI editing.
 - `Tests/CoreChecks`: core checks independent of network access and accounts.
 
 Subtitle times use integer milliseconds and half-open intervals `[start, end)`. Stable UUIDs associate transcriptions with translations. French and Chinese tracks are edited separately. Export captures a project snapshot, applies source rotation, and rounds dimensions to even values for H.264 encoding.
