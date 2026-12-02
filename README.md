@@ -146,7 +146,7 @@ Click **Cover** at the bottom right of the preview:
 
 In the preview, the cover is shown like a player poster: right after you choose it, and whenever playback is paused at the very start. Press play, or move the playhead, to see the video again; a frame cover redraws after edits.
 
-The cover is saved in the project (undo with `⌘Z`) and written into the exported MP4 as iTunes cover art (`covr`, max 1920 px JPEG), which Finder, QuickTime, Photos, VLC and ffmpeg-based players read as the video's poster. A frame cover keeps its timeline time; if the project becomes shorter it uses the last frame. Older projects export without cover art as before. Upload sites that ask for their own cover may ignore embedded cover art.
+The cover is saved in the project (undo with `⌘Z`) and written into the exported MP4 as iTunes cover art (`covr`, JPEG, longest edge at most 1280 px), which Finder, QuickTime, Photos, VLC and ffmpeg-based players read as the video's poster. A frame cover keeps its timeline time; if the project becomes shorter it uses the last frame. Older projects export without cover art as before. Upload sites that ask for their own cover may ignore embedded cover art.
 
 ## Clip speed and speed ramps
 
