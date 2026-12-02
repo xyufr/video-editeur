@@ -187,6 +187,59 @@ Clips are placed back to back in their order from the first clip's start; each c
 
 The LUT is applied after brightness/contrast/saturation and before region text removal, in the shared compositor, so preview, export and frame covers match. Looks are saved per clip as an optional `look` field (older projects have none; splits keep it). `.cube` files are referenced, not copied; if one goes missing the clip shows ungraded. LUTs are designed for SDR (Rec.709) pictures; on HDR timelines highlights above SDR white are clipped by the cube. Filmstrip thumbnails still show the source.
 
+## Find a moment (AI Vision and search)
+
+**AI → Find a Moment…** (`⌘F`) searches the timeline for:
+
+- what is visible: people, places and things ("dog", "sunset at the beach", "海边日落", "voiture");
+- on-screen text, for example a sign or a title ("BONJOUR");
+- words in the subtitles ("what was said").
+
+Type in Chinese, French or English. Results list each moment's timeline range, what matched (a label with its confidence, the text line, or the subtitle) and the clip. Click a result to select the clip and move the playhead there. Matches are also marked in yellow under the ruler and over the clips; closing the panel removes the marks.
+
+**How it works.** Footage is analysed on this Mac with Apple Vision; nothing is uploaded and no account is used. About one frame per second is sampled (fewer for files over 10 minutes, at most about 600 frames per file). For each frame the app stores:
+
+- scene and object labels (1,303 categories);
+- recognised text (Chinese, French, English);
+- the number of faces.
+
+The first search starts the analysis in the background, and results fill in as it runs. **AI → Analyse Footage (AI Vision)** starts it without searching.
+
+**Caching.** Each source file is analysed once as a whole and cached in `~/Library/Application Support/VideoEditeur/Vision/` until the file changes. Trims, splits, speed changes and copies reuse the same analysis, and results are mapped to the clip's current place on the timeline. **Re-analyse** in the panel ignores the cache.
+
+**Matching.** Words are matched to Vision labels through a built-in Chinese/French/English vocabulary. Unknown words go through the system's word embeddings: for example "puppy" → dog and "小狗狗" → 狗. Text and subtitles match the whole query or all of its words, ignoring case and accents.
+
+**Limits.** Labels are generic categories with a confidence. A missed or wrong label means a missed or wrong result. Faces are counted, not recognised, so the app cannot find a specific person. Moments are accurate to about half a second.
+
+**Highlight reel.** **AI → Highlight Reel…** (also under **Video Editing**, `⇧⌘H`) builds a highlight reel from the main track, for example "keep the best 3 seconds where the Eiffel Tower is fully visible and sharp, in time with the music". The options are:
+
+- **Look for** — what to find.
+- **Seconds per piece** — 1–30.
+- **Must be fully in frame and sharp** — on by default.
+- **Sync to the music beat** — needs music.
+- **Confirm with AI** — see below.
+
+The analysis also records, for every sampled frame:
+
+- **focus** — sharpness, from the variance of the Laplacian;
+- **Apple's aesthetics score** — macOS 15 and later;
+- **the main salient subject's box** — a subject touching the frame edge counts as cut off.
+
+For each clip, the app scores every window of the chosen length. A window qualifies when the subject is recognised in at least 60% of its frames. Its score is the recognition confidence times picture quality: half focus, a quarter aesthetics, a quarter framing. With **fully in frame and sharp**, windows that are mostly cut off or blurred are skipped.
+
+**Building the reel.** The best window of each clip is kept. Clips are placed back to back in their order, and clips without a match are removed. With beat sync, each piece ends on the beat nearest the chosen length (at 120 BPM, 3 s is exactly 6 beats), so every cut lands on a beat. A piece may grow slightly into the clip's unused source to reach the beat, and clip speed is kept. Extra video tracks and music do not move, subtitles follow their pictures, and the whole reel is one undo step.
+
+**Landmark confirmation.** On-device vision only knows general categories, such as "tower", not "Eiffel Tower". With **Confirm with AI**, up to 3 candidate frames per clip (at most 24) are saved as JPEGs and sent to the AI account chosen in **AI → AI Account…**:
+
+- Claude reads them with its read-only Read tool only;
+- Codex receives them with `--image`.
+
+The model answers, for each frame, whether it shows the target, fully and sharply. Each clip keeps its best confirmed window, and clips with none are removed. This uploads those frames and uses account quota; the frames are deleted afterwards (kept with the log if the model fails).
+
+**AI and MCP.** **AI…** can plan `make_highlights` without confirmation. MCP clients can call `make_highlights` with `confirm_with_ai`.
+
+**With AI and MCP.** **AI…** also receives a short "what is visible when" description of each clip, so requests like "delete the shots with cars" or "删掉有狗的镜头" can work. The analysis starts when the AI dialog opens, and the request waits up to a minute for it. MCP clients can call `search_footage`.
+
 ## MCP and AI
 
 **MCP server.** Claude, ChatGPT/Codex or any other MCP client can edit the project that is open in the app. Turn on **AI → Allow MCP Connections**, then add the app as a stdio server — **AI → MCP Connection Setup…** shows and copies the configuration, for example:
@@ -195,7 +248,7 @@ The LUT is applied after brightness/contrast/saturation and before region text r
 claude mcp add video-editeur -- /Applications/VideoEditeur.app/Contents/MacOS/VideoEditeur --mcp
 ```
 
-`VideoEditeur --mcp` speaks MCP (JSON-RPC over stdio) and forwards each tool call to the running app through a Unix socket in `~/Library/Application Support/VideoEditeur/mcp.sock` (mode 0600, only the same user is accepted). If the app is not running it is opened once. Tools: `get_project`, `list_subtitles`, `add_subtitle`, `edit_subtitle`, `delete_subtitles`, `split_clip`, `trim_clip`, `delete_clip`, `move_clip`, `set_clip_effects`, `set_speed`, `set_speed_ramp`, `list_looks`, `set_look`, `detect_beats`, `auto_cut_to_beat`, `seek`, `playback`, `history` (undo/redo) and `save_project`. Times are integer milliseconds. Each editing call is one undo step in the app and goes through the same validation and lock rules as manual edits; refused edits return an error instead of opening an alert. Edits are refused while a task is running or a dialog is open. Export is not exposed.
+`VideoEditeur --mcp` speaks MCP (JSON-RPC over stdio) and forwards each tool call to the running app through a Unix socket in `~/Library/Application Support/VideoEditeur/mcp.sock` (mode 0600, only the same user is accepted). If the app is not running it is opened once. Tools: `get_project`, `list_subtitles`, `add_subtitle`, `edit_subtitle`, `delete_subtitles`, `split_clip`, `trim_clip`, `delete_clip`, `move_clip`, `set_clip_effects`, `set_speed`, `set_speed_ramp`, `list_looks`, `set_look`, `detect_beats`, `auto_cut_to_beat`, `search_footage`, `make_highlights`, `seek`, `playback`, `history` (undo/redo) and `save_project`. Times are integer milliseconds. Each editing call is one undo step in the app and goes through the same validation and lock rules as manual edits; refused edits return an error instead of opening an alert. Edits are refused while a task is running or a dialog is open. Export is not exposed.
 
 **AI** (the **AI** button next to **Generate Subtitles**, or **AI → AI…**, `⌘K`) takes one sentence, such as *“cut to the beat every 2 beats and give every clip the Teal & Orange look at 70%”*; `@playhead` (`@播放头`) refers to the playhead. The model chosen in Settings (Codex or Claude CLI, the same paths used for translation, run read-only with a JSON schema) receives the project summary, up to 400 subtitles and the request, and returns a list of the editing tools above. The app checks each operation, skips any that fail validation, and applies the rest as **one** undo step, then shows the model's summary with what was done and what was not. Subtitle text and file names are sent to the model as untrusted data; only whitelisted editing operations can be returned. Using AI consumes the selected account's quota.
 
@@ -208,6 +261,7 @@ Example requests (Chinese or English; several can be combined in one request, wh
 | Colour & fades | "Teal & orange on all clips" · "Clip 1 black and white at 50%" · "Restore the flat drone footage" · "Brighter, less saturated second clip" · "Fade in 0.5 s and out 1 s on every clip" |
 | Beat cutting | "Cut to the beat" · "Cut every 4 beats" · "Fast montage, at most two beats per clip" |
 | Subtitles | "Add a Chinese subtitle 欢迎来到巴黎 from 3 to 5 s" · "Replace 巴黎 with Paris in the Chinese subtitles" · "Delete English subtitles after 20 s" · "Fix typos in the Chinese subtitles" |
+| Picture content | "Delete the shots with cars" · "Slow down the part with the dog" · "Put a bullet-time ramp on the beach clip" · "Keep the best 3 s of every beach shot, on the beat" |
 | Combined | "Delete clip 2, give the rest the warm film look and slow down the last clip" |
 
 AI cannot export, generate or translate subtitles, import media, change subtitle styles (font, size, position), move music or change its volume, or add dissolves; edits on locked tracks are refused. With MCP, a client chat can also read the project, seek, play/pause, undo/redo and save ("What clips are in my project?", "Jump to 30 s and play", "Undo that", "Save the project").
@@ -252,8 +306,8 @@ Projects reference media without copying it. Share the source files alongside a 
 dist/VideoEditeur.app/Contents/MacOS/VideoEditeur --smoke-export input.mp4 /tmp/output.mp4
 # Process cancellation, timeout, recovery, export cancellation, source protection
 dist/VideoEditeur.app/Contents/MacOS/VideoEditeur --smoke-services input.mp4 /tmp/video-editeur-service-checks
-# MCP stdio ↔ app bridge, LUT rendering, clip speed/ramps, beat detection and auto cut (video and music optional)
-dist/VideoEditeur.app/Contents/MacOS/VideoEditeur --check-ai-tools input.mp4 music.m4a
+# MCP stdio ↔ app bridge, LUT rendering, clip speed/ramps, music waveform, beat detection and auto cut, AI Vision (all media optional)
+dist/VideoEditeur.app/Contents/MacOS/VideoEditeur --check-ai-tools input.mp4 music.m4a footage.mp4
 # Real Whisper + Codex integration: downloads/uses models and consumes account quota
 dist/VideoEditeur.app/Contents/MacOS/VideoEditeur --smoke-generate french.mp4 /tmp/video-editeur-generation
 ```

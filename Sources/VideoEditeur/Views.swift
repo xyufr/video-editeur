@@ -473,6 +473,8 @@ final class TimelineView: NSView {
     /// Peaks over each music file's whole source (by path), so trims and moves slice them without re-reading.
     var musicWaveforms: [String:[Float]]=[:]
     var requestMusicWaveform: ((BackgroundMusic)->Void)?
+    /// Footage search results: marked under the ruler and over the matching part of each clip.
+    var searchHits: [FootageHit]=[] { didSet { needsDisplay=true } }
     let videoHeight: CGFloat=76
     var selectedMusic: UUID?
     var selectMusic: ((UUID)->Void)?
@@ -914,6 +916,18 @@ final class TimelineView: NSView {
             } else { requestMusicWaveform?(music) }
             text(URL(fileURLWithPath:music.path).lastPathComponent,r.insetBy(dx:7,dy:7),.white,11)
             if music.id == selectedMusic { NSColor.white.setStroke(); let border=NSBezierPath(rect:r.insetBy(dx:1,dy:1)); border.lineWidth=2; border.stroke() }
+        }
+        if !searchHits.isEmpty {
+            let mark=NSColor.systemYellow
+            for hit in searchHits {
+                let band=CGRect(x:x(hit.start),y:24,width:max(3,x(hit.end)-x(hit.start)),height:4)
+                if band.intersects(dirtyRect) { mark.setFill(); band.fill() }
+                guard let id=hit.clipID,renderPlacements.contains(where:{ $0.clip.id == id }) else { continue }
+                let tile=CGRect(x:band.minX,y:rowYForClip(id),width:band.width,height:videoHeight)
+                guard tile.intersects(dirtyRect) else { continue }
+                mark.withAlphaComponent(0.22).setFill(); tile.fill()
+                mark.setStroke(); let edge=NSBezierPath(rect:tile.insetBy(dx:0.5,dy:0.5)); edge.lineWidth=1; edge.stroke()
+            }
         }
         if let index=dropIndex,index>=0 {
             let placements=project.placements

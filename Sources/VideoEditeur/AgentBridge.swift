@@ -233,6 +233,41 @@ extension EditorController {
                 try agentCommit(next,name:L("自动卡点"))
                 return ["bpm":analysis.bpm,"aligned_cuts":aligned,"duration_ms":project.duration,"main_track":AgentTools.summary(project)["main_track"] ?? []]
             }
+        case "make_highlights":
+            var options=HighlightOptions(query:(arguments["query"] as? String ?? "").trimmingCharacters(in:.whitespacesAndNewlines))
+            guard !options.query.isEmpty else { throw SubtitleError.invalid(L("参数无效：{0}",["query"])) }
+            if let s=(arguments["seconds"] as? NSNumber)?.doubleValue { guard (1...30).contains(s) else { throw SubtitleError.invalid(L("参数无效：{0}",["seconds"])) }; options.seconds=s }
+            options.beatSync=arguments["beat_sync"] as? Bool ?? true
+            options.requireComplete=arguments["require_complete"] as? Bool ?? true
+            options.confirm=arguments["confirm_with_ai"] as? Bool ?? false
+            options.musicID=(arguments["music_id"] as? String).flatMap(UUID.init(uuidString:))
+            let done=DispatchSemaphore(value:0)
+            var outcome: Result<String,Error> = .failure(SubtitleError.invalid(L("任务已取消")))
+            try onMain {
+                try agentReady()
+                guard !project.isVideoLocked else { throw SubtitleError.invalid(L("视频轨道已锁定，请先解锁")) }
+                runHighlights(options,commitEdit:{ [weak self] next in try self?.agentCommit(next,name:L("高光剪辑")) }) { outcome=$0; done.signal() }
+            }
+            _=done.wait(timeout:.now()+2400)
+            let message=try outcome.get()
+            return try onMain { ["summary":message,"duration_ms":project.duration,"main_track":AgentTools.summary(project)["main_track"] ?? []] }
+        case "search_footage":
+            let text=(arguments["query"] as? String ?? "").trimmingCharacters(in:.whitespacesAndNewlines)
+            guard !text.isEmpty else { throw SubtitleError.invalid(L("参数无效：{0}",["query"])) }
+            let limit=min(200,max(1,(arguments["limit"] as? NSNumber)?.intValue ?? 30))
+            let wait=min(120,max(0,(arguments["wait_seconds"] as? NSNumber)?.intValue ?? 20))
+            let (snapshot,paths)=try onMain { () -> (Project,Set<String>) in prepareFootage(); return (project,Set(project.allClips.map(\.path))) }
+            let deadline=Date().addingTimeInterval(TimeInterval(wait))
+            while FootageIndexer.shared.isAnalyzing(),Date()<deadline { Thread.sleep(forTimeInterval:0.25) }
+            let indexes=FootageIndexer.shared.snapshot().filter { paths.contains($0.key) }
+            let hits=FootageSearch.search(FootageIndexer.query(text),project:snapshot,indexes:indexes,limit:limit)
+            DispatchQueue.main.async { [weak self] in self?.timeline.searchHits=hits }
+            return ["hits":hits.map { h -> [String:Any] in
+                        var item: [String:Any]=["kind":h.kind.rawValue,"start_ms":h.start,"end_ms":h.end,"score":(h.score*100).rounded()/100,"matched":h.detail]
+                        if let id=h.clipID { item["clip_id"]=id.uuidString }
+                        return item
+                    },
+                    "videos":paths.count,"analysed_videos":indexes.count,"analysis_running":FootageIndexer.shared.isAnalyzing()]
         default:
             return try onMain {
                 switch tool {

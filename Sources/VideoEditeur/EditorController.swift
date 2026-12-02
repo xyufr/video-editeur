@@ -592,6 +592,7 @@ final class EditorController: NSViewController, NSTableViewDataSource, NSTableVi
         if deleteButton?.isEnabled != canDelete { deleteButton?.isEnabled=canDelete }
     }
     func refresh() {
+        footageSearchProjectChanged()
         if let id=selectedClip,!project.allClips.contains(where:{$0.id == id}) { selectedClip=nil }
         let document: NSView=showsGrid ? mediaGrid : table
         if tableScroll.documentView !== document { tableScroll.documentView=document }

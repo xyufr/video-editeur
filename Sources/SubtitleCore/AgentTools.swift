@@ -18,7 +18,7 @@ public enum AgentTools {
     /// Tools that change the project; AI may only plan these.
     public static let editingTools: [String] = [
         "add_subtitle", "edit_subtitle", "delete_subtitles", "split_clip", "trim_clip", "delete_clip", "move_clip",
-        "set_clip_effects", "set_speed", "set_speed_ramp", "set_look", "auto_cut_to_beat"
+        "set_clip_effects", "set_speed", "set_speed_ramp", "set_look", "auto_cut_to_beat", "make_highlights"
     ]
 
     public static var definitions: [JSON] {[
@@ -54,6 +54,11 @@ public enum AgentTools {
              object(["music_id": ["type": "string"]])),
         tool("auto_cut_to_beat", "Auto Cut to Beat: shortens main-track clips so each cut lands on a beat of the music. every_beats 1/2/4/8 (default 2) chooses how many beats between possible cuts; max_cuts_per_clip limits how many of those cut points one clip may span (omit for no limit, 1 for a fast montage). Removes dissolves; subtitles follow their clips.",
              object(["music_id": ["type": "string"], "every_beats": ["type": "integer", "enum": [1, 2, 4, 8]], "max_cuts_per_clip": ["type": "integer", "minimum": 1, "maximum": 64]])),
+        tool("search_footage", "Finds moments on the timeline by what is visible (people, places, things; Apple Vision labels, analysed on this Mac), on-screen text, or subtitle text. The query can be Chinese, French or English, e.g. \"dog\", \"海边日落\", \"BONJOUR\". Unanalysed videos are analysed first (cached); wait_seconds (default 20, max 120) limits how long to wait. Returns hits with kind visual/text/speech, start_ms/end_ms, clip_id and what matched.",
+             object(["query": ["type": "string"], "limit": ["type": "integer", "minimum": 1, "maximum": 200], "wait_seconds": ["type": "integer", "minimum": 0, "maximum": 120]], required: ["query"])),
+        tool("make_highlights", "Highlight reel: in every main-track clip, finds the best window where the query is visible (on-device vision; with require_complete the subject must be sharp and not cut off by the frame edge), keeps only those windows back to back and removes clips without one. With beat_sync (default true when there is music) each piece ends on the music beat nearest to seconds, so every cut is on a beat. confirm_with_ai (MCP only, default false) sends up to 24 candidate frames to the user's Claude/Codex account to confirm a specific landmark or object, e.g. the Eiffel Tower rather than any tower.",
+             object(["query": ["type": "string"], "seconds": ["type": "number", "minimum": 1, "maximum": 30], "beat_sync": ["type": "boolean"], "require_complete": ["type": "boolean"],
+                     "confirm_with_ai": ["type": "boolean"], "music_id": ["type": "string"]], required: ["query"])),
         tool("seek", "Moves the playhead.", object(["time_ms": ms], required: ["time_ms"])),
         tool("playback", "Plays or pauses the preview.", object(["action": ["type": "string", "enum": ["play", "pause"]]], required: ["action"])),
         tool("history", "Undo or redo the last edit (each tool call is one undo step).", object(["action": ["type": "string", "enum": ["undo", "redo"]]], required: ["action"])),

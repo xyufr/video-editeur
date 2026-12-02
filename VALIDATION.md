@@ -794,3 +794,23 @@ Release 构建通过，65/65 核心检查通过；包含译文占位符一致性
 - 已执行：`check.sh` 133/133；`build-app.sh` 通过；`--check-ai-tools video.mp4 clicks.m4a` 新增检查：120 BPM 点击音乐 600 个峰值，各点击处 ≥0.98、点击间 ≤0.000，并经 `loadMusicWaveform` 送达时间轴；临时离屏渲染时间轴截图确认音乐轨每 0.5 s 一条峰值、文件名可读（截图钩子已移除）。
 - 未执行/限制：未在真实窗口中拖动裁剪音乐观察重绘；长音乐（>4 分钟）峰值上限 12000 个，放大到很高倍率时波形较粗。
 
+## 2026-12-02 · AI Vision 与查找画面
+
+- 修改：新增 `SubtitleCore/FootageSearch.swift`（画面索引模型、中/法/英词表、按源时间→时间轴映射与分组的查找、画面摘要）、`FootageVision.swift`（Apple Vision 后台分析：分类标签、文字识别、人脸计数；按文件缓存；NLEmbedding 扩展未知词）、`FootageSearchPanel.swift`（“AI › 查找画面…” ⌘F 面板、“分析画面（AI Vision）”、时间轴黄色标记）；AI 剪辑提示词加入画面摘要（打开对话框即开始分析，执行前最多等 60 s）；MCP 新增 `search_footage`。
+- 已执行：
+  - `./scripts/check.sh`：135/135（新增 2 项：中文“海边的日落”/法语“un chien sur la plage”/英语复数与 “puppy”“小狗” 映射，“chatter” 不误配 cat；查找在裁剪 + 2× 变速下的时间映射与分段、低可信度帧断开、使用范围外的帧排除、画面文字、人脸、字幕命中、索引 JSON 往返、画面摘要）。
+  - `./scripts/build-app.sh`、`./scripts/smoke-media.sh`：通过。
+  - `--check-ai-tools video.mp4 clicks.m4a vision.mp4`（debug 与 dist 各一次；vision.mp4 为 9 s 合成视频：系统抽象壁纸 / 白底 “BONJOUR PARIS” / 深灰）：9 帧分析并写入临时缓存、缓存重新读取一致；“bonjour” 命中 3000–6000 ms；深灰段由 Vision 给出的标签（night_sky / sky / outdoor，各次不同）在 2× 变速下命中 3000–4500 ms；真实 MCP 子进程 `search_footage` 返回文字命中后撤销测试工程。未写入真实 Support/Vision。
+  - 临时离屏渲染（钩子已移除）：中英文最小尺寸 360×260 下面板结果行、状态与 “重新分析画面” 按钮不重叠；时间轴黄色标记位置正确。
+- 未执行/限制：没有真实照片素材，未验证人、动物、风景等真实画面的识别准确度；未在真实窗口中操作面板（输入、点击跳转、⌘F 与文本框焦点）；AI 剪辑未实际调用模型验证画面摘要的效果；长视频分析耗时未测。
+
+## 2026-12-02 · 高光剪辑与地标确认
+
+- 修改：画面分析增加清晰度（拉普拉斯方差）、美感评分（macOS 15+ `VNCalculateImageAestheticsScoresRequest`）、显著主体框（索引版本升为 2）；新增 `SubtitleCore/Highlights.swift`（候选窗口评分、按节拍拼接的 `highlightReel`）、`HighlightReel.swift`（“AI/视频剪辑 › 高光剪辑…” ⇧⌘H、可选 AI 地标确认）；`runStructured` 支持图片（Claude 仅 Read 工具、Codex `--image`）；AI 规划与 MCP 新增 `make_highlights`。
+- 已执行：
+  - `./scripts/check.sh`：137/137（新增 2 项：模糊/截断帧不被选中、最清晰构图窗口胜出、无目标片段被移除、100 BPM 下两段都在节拍上、字幕跟随、锁定与空结果拒绝；2× 变速片段按 72 BPM 拍长扩展到未使用素材并保留速度）。
+  - `./scripts/build-app.sh`：通过。
+  - `--check-ai-tools video.mp4 clicks.m4a vision.mp4`（debug 与 dist）：文字帧清晰度 ≥0.93 且有主体、深灰帧 0.00、美感有评分；两份片段生成约 2 s 两段（1990/2000 ms），剪切点 1990/3990 ms 都在点击音轨节拍上；假 Claude 收到 `--tools Read --allowedTools Read`、截图文件存在、否决第 1 段后只保留第 2 段；假 Codex 收到每张 `--image`；MCP `make_highlights` 后撤销。共 11 项 PASS。
+  - 真实 Claude（已登录账户，一次约 0.07 美元额度）：按应用相同参数发送 2 张截图，正确判断 “BONJOUR PARIS” 帧为目标、深灰帧不是，证实 -p 模式下仅 Read 工具可读取图片。
+- 未执行/限制：没有埃菲尔铁塔等真实素材，未验证真实地标识别与“完整、清晰”判断的准确度；本机未安装 Codex，`--image` 只用假 CLI 验证；未在真实窗口中操作对话框；清晰度对大面积平滑画面（天空、渐变）偏低，“画面清晰”阈值设为 0.3 以免误删。
+

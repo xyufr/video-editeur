@@ -37,8 +37,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         item(clips,L("变速…"),#selector(EditorController.editClipSpeed),"r",editor,shift:true)
         item(clips,L("LUT 调色…"),#selector(EditorController.editColorLook),"l",editor,shift:true)
         item(clips,L("自动卡点（Auto Cut to Beat）…"),#selector(EditorController.autoCutToBeat),"j",editor,shift:true)
+        item(clips,L("高光剪辑…"),#selector(EditorController.makeHighlights),"h",editor,shift:true)
         let ai=menu("AI")
         item(ai,"AI…",#selector(EditorController.showAIEdit),"k",editor)
+        item(ai,L("查找画面…"),#selector(EditorController.showFootageSearch),"f",editor)
+        item(ai,L("分析画面（AI Vision）"),#selector(EditorController.analyzeFootage),"",editor)
+        item(ai,L("高光剪辑…"),#selector(EditorController.makeHighlights),"",editor)
         item(ai,L("AI 账户…"),#selector(EditorController.showAccounts),"",editor)
         item(ai,L("自动卡点（Auto Cut to Beat）…"),#selector(EditorController.autoCutToBeat),"",editor)
         item(ai,L("LUT 调色…"),#selector(EditorController.editColorLook),"",editor)
@@ -83,7 +87,7 @@ if CommandLine.arguments.count == 2,CommandLine.arguments[1] == "--mcp" {
 } else if CommandLine.arguments.contains("--check-ai-tools") {
     _=NSApplication.shared
     let rest=Array(CommandLine.arguments.drop { $0 != "--check-ai-tools" }.dropFirst())
-    do { try runAIToolChecks(video:rest.first.map { URL(fileURLWithPath:$0) },music:rest.dropFirst().first.map { URL(fileURLWithPath:$0) }); exit(0) } catch { fputs("\(error)\n",stderr); exit(1) }
+    do { try runAIToolChecks(video:rest.first.map { URL(fileURLWithPath:$0) },music:rest.dropFirst().first.map { URL(fileURLWithPath:$0) },footage:rest.dropFirst(2).first.map { URL(fileURLWithPath:$0) }); exit(0) } catch { fputs("\(error)\n",stderr); exit(1) }
 } else if CommandLine.arguments.contains("--check-local-library") {
     _=NSApplication.shared
     do { try runLocalLibraryChecks(); exit(0) } catch { fputs("\(error)\n",stderr); exit(1) }

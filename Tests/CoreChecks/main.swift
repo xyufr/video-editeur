@@ -946,5 +946,88 @@ check("Agent speed tools set constant speed and ramps") {
     return ramped.speed(atSource:2000) == 2.5 && q.duration == 4000
         && rejects { _ = try AgentTools.apply("set_speed",["clip_ids":[id],"speed":50],to:q) }
 }
+
+check("Footage queries map Chinese, French and English words to vision labels") {
+    let known: Set<String>=["dog","canine","sky","blue_sky","night_sky","beach","sunset_sunrise","car"]
+    let zh=FootageQuery("海边的日落",knownLabels:known),fr=FootageQuery("un chien sur la plage",knownLabels:known)
+    let en=FootageQuery("blue skies and the dogs",knownLabels:known),odd=FootageQuery("puppy",knownLabels:known)
+    let small=FootageQuery("小狗",knownLabels:known)
+    return zh.concepts["beach"] == 1 && zh.concepts["sunset_sunrise"] == 1 && zh.concepts["dog"] == nil
+        && fr.concepts["dog"] == 1 && fr.concepts["beach"] == 1 && fr.unmatched.isEmpty
+        && en.concepts["sky"] == 1 && en.concepts["blue_sky"] == 1 && en.concepts["night_sky"] == 1 && en.concepts["dog"] == 1 && en.concepts["tea_drink"] == nil
+        && odd.concepts["dog"] == 1 && small.concepts["dog"] == 1 && FootageQuery("chat noir").concepts["cat"] == 1 && FootageQuery("chatter").concepts["cat"] == nil
+}
+check("Footage search maps source samples through trims and speed, groups runs and finds text and subtitles") {
+    var index=FootageIndex(path:"/a.mov",fileSize:1,modified:0,sourceDuration:20000,interval:1000)
+    index.samples=(0..<20).map { i in
+        var s=FootageSample(time:Int64(i)*1000)
+        if (4...7).contains(i) || i == 15 { s.labels=["dog":0.9,"animal":0.95] }
+        if i == 6 { s.labels["dog"]=0.2 }   // below the confidence floor: the run breaks there
+        if i == 9 { s.text=["BONJOUR Paris"] }
+        if i == 12 { s.faces=2 }
+        return s
+    }
+    var clip=VideoClip(path:"/a.mov",duration:20000); clip.sourceStart=2000; clip.sourceEnd=14000
+    var q=try Project().replacingClips([clip.withSpeed(2)])
+    q.cues=[Cue(language:.zh,start:100,end:900,text:"这只狗很可爱")]
+    let dogs=FootageSearch.search(FootageQuery("狗"),project:q,indexes:["/a.mov":index])
+    let visual=dogs.filter { $0.kind == .visual },speech=dogs.filter { $0.kind == .speech }
+    // Samples stand for ±500 ms: source 3.5…5.5 s and 6.5…7.5 s, shown at 2× from source 2 s; sample 15 is outside the used range.
+    guard visual.count == 2,visual[0].start == 750,visual[0].end == 1750,visual[1].start == 2250,visual[1].end == 2750,
+          visual.allSatisfy({ $0.clipID == q.clips[0].id }),speech.count == 1,speech[0].start == 100 else { return false }
+    let text=FootageSearch.search(FootageQuery("bonjour paris"),project:q,indexes:["/a.mov":index])
+    let faces=FootageSearch.search(FootageQuery("人"),project:q,indexes:["/a.mov":index])
+    let none=FootageSearch.search(FootageQuery("狗"),project:q,indexes:[:])
+    let roundTrip=try JSONDecoder().decode(FootageIndex.self,from:JSONEncoder().encode(index)) == index
+    let summary=FootageSearch.summary(project:q,indexes:["/a.mov":index])
+    return text.count == 1 && text[0].kind == .onScreenText && text[0].start == 3250 && text[0].end == 3750 && text[0].detail == "BONJOUR Paris"
+        && faces.count == 1 && faces[0].start == 4750 && none.count == 1 && roundTrip
+        && summary.count == 1 && (summary[0]["moments"] as? [[String:Any]])?.isEmpty == false
+}
+
+check("Highlights pick the sharpest, well-framed run of the subject and build a beat-synced reel") {
+    func index(_ path: String,_ build: (Int) -> FootageSample) -> FootageIndex {
+        var i=FootageIndex(path:path,fileSize:1,modified:0,sourceDuration:12000,interval:1000); i.samples=(0..<12).map(build); return i
+    }
+    // a: tower at 2…9 s, blurred at 2…4, cut off at the edge at 8…9, sharp and framed at 5…7.
+    let a=index("/a.mov") { i in
+        var s=FootageSample(time:Int64(i)*1000+500,sharpness:0.8,aesthetics:0.6,subject:[0.3,0.2,0.4,0.6])
+        if (2...9).contains(i) { s.labels=["tower":0.9,"structure":0.8] }
+        if (2...4).contains(i) { s.sharpness=0.1 }
+        if (8...9).contains(i) { s.subject=[0.0,0.2,0.5,0.6] }
+        return s
+    }
+    let b=index("/b.mov") { i in FootageSample(time:Int64(i)*1000+500,labels:["dog":0.9],sharpness:0.9) }   // no tower
+    let c=index("/c.mov") { i in FootageSample(time:Int64(i)*1000+500,labels:i>=6 ? ["tower":0.7] : [:],sharpness:0.7,subject:[0.2,0.2,0.5,0.5]) }
+    var q=try Project().replacingClips([VideoClip(path:"/a.mov",duration:12000),VideoClip(path:"/b.mov",duration:12000),VideoClip(path:"/c.mov",duration:12000)])
+    q.cues=[Cue(language:.fr,start:5500,end:6500,text:"la tour")]
+    let indexes=["/a.mov":a,"/b.mov":b,"/c.mov":c]
+    let found=FootageHighlights.candidates(FootageQuery("塔"),project:q,indexes:indexes,length:3000)
+    guard let bestA=found[q.clips[0].id]?.first,found[q.clips[1].id] == nil,let bestC=found[q.clips[2].id]?.first,
+          bestA.offset>=4500,bestA.offset<=5000,bestA.sharpness>0.7,bestA.bestFrame>=5000,bestA.bestFrame<=8000,bestC.offset>=6000 else { return false }
+    let loose=FootageHighlights.candidates(FootageQuery("tower"),project:q,indexes:indexes,length:3000,requireComplete:false)
+    guard (loose[q.clips[0].id]?.count ?? 0)>=2 else { return false }
+    // 100 BPM: beats every 600 ms, so 3 s is 5 beats; a cursor drift still lands on the next beat.
+    let beats=stride(from:Int64(0),to:40000,by:600).map { $0 }
+    let (reel,aligned)=try q.highlightReel([bestA,bestC],beats:beats,length:3000)
+    let (plain,_)=try q.highlightReel([bestA,bestC],length:2500)
+    var locked=q; locked.lockVideoTrack=true
+    return reel.clips.count == 2 && reel.clips.allSatisfy { $0.duration == 3000 } && aligned == 2 && reel.placements[1].start == 3000
+        && reel.clips[0].sourceStart>=4500 && reel.clips[0].sourceEnd<=9000 && reel.cues.count == 1 && reel.cues[0].start<3000
+        && plain.clips.map(\.duration) == [2500,2500] && rejects { _ = try locked.highlightReel([bestA],length:3000) }
+        && rejects { _ = try q.highlightReel([],length:3000) }
+}
+check("Highlight pieces follow beat spacing and clip speed, and grow into the source when the beat is later") {
+    var i=FootageIndex(path:"/a.mov",fileSize:1,modified:0,sourceDuration:20000,interval:1000)
+    i.samples=(0..<20).map { FootageSample(time:Int64($0)*1000+500,labels:["sky":0.9],sharpness:0.9,subject:[0.1,0.1,0.5,0.5]) }
+    var clip=VideoClip(path:"/a.mov",duration:20000); clip.sourceStart=4000; clip.sourceEnd=7000
+    let q=try Project().replacingClips([clip.withSpeed(2)])   // 1.5 s on the timeline
+    let picks=FootageHighlights.candidates(FootageQuery("sky"),project:q,indexes:["/a.mov":i],length:3000)
+    guard let pick=picks[q.clips[0].id]?.first,pick.length == 1500 else { return false }
+    // 72 BPM → beats every 833 ms; nearest to 3 s is 3332 ms, longer than the clip: it grows into the file at 2×.
+    let beats=stride(from:Int64(0),to:20000,by:833).map { $0 }
+    let (reel,aligned)=try q.highlightReel([pick],beats:beats,length:3000)
+    return aligned == 1 && reel.clips[0].duration == 3332 && reel.clips[0].speed == 2 && reel.clips[0].sourceLength>=6660
+}
 print("\(passed) passed, \(failures) failed")
 exit(failures == 0 ? 0:1)

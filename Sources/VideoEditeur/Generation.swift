@@ -241,16 +241,20 @@ final class GenerationJob {
     }
     /// Runs the configured model (Codex or Claude CLI) read-only and leaves JSON matching `schema` at `output`.
     /// Also used by AI.
-    static func runStructured(tools: ToolSettings, runner: CommandRunner, directory: URL, prompt: String, schema: String, schemaFile: URL, output: URL, timeout: TimeInterval = 600, aiEdit: Bool = false) throws {
+    /// `images` (files inside `directory`) are attached for Codex with `--image`; Claude gets only its
+    /// read-only Read tool so it can open them by name from the prompt.
+    static func runStructured(tools: ToolSettings, runner: CommandRunner, directory: URL, prompt: String, schema: String, schemaFile: URL, output: URL, timeout: TimeInterval = 600, aiEdit: Bool = false, images: [URL] = []) throws {
         let retry=aiEdit ? L("AI 失败，请重试") : L("翻译失败，请重试")
         switch tools.model {
         case .codex:
-            _ = try runner.run(tools.codex,["exec","--skip-git-repo-check","--ephemeral","--sandbox","read-only","--color","never","--output-schema",schemaFile.path,"-o",output.path,"-"],directory:directory,stdin:prompt,timeout:timeout)
+            let attached=images.flatMap { ["--image",$0.path] }
+            _ = try runner.run(tools.codex,["exec","--skip-git-repo-check","--ephemeral","--sandbox","read-only","--color","never","--output-schema",schemaFile.path,"-o",output.path]+attached+["-"],directory:directory,stdin:prompt,timeout:timeout)
         case .claude:
             let raw=directory.appendingPathComponent(output.deletingPathExtension().lastPathComponent+".claude.json")
             // Claude exits non-zero on account errors and reports the reason in its stdout JSON.
             var runError: Error?
-            var args=["-p","--output-format","json","--json-schema",schema,"--tools","","--strict-mcp-config","--no-session-persistence"]
+            var args=["-p","--output-format","json","--json-schema",schema,"--strict-mcp-config","--no-session-persistence"]
+            args += images.isEmpty ? ["--tools",""] : ["--tools","Read","--allowedTools","Read"]
             if tools.claudeModel != .standard { args += ["--model",tools.claudeModel.rawValue] }
             do { _ = try runner.run(tools.claude,args,directory:directory,stdin:prompt,stdoutFile:raw,timeout:timeout) }
             catch { if runner.isCancelled { throw error }; runError=error }

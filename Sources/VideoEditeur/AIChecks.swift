@@ -4,7 +4,7 @@ import SubtitleCore
 
 /// `--check-ai-tools [video] [music]`: MCP stdio server ↔ app bridge round trip on a temporary socket,
 /// LUT rendering through the shared compositor, and beat detection / auto cut on real audio.
-func runAIToolChecks(video: URL?,music: URL?) throws {
+func runAIToolChecks(video: URL?,music: URL?,footage: URL?=nil) throws {
     func fail(_ text: String) -> Error { SubtitleError.invalid(text) }
     let directory=FileManager.default.temporaryDirectory.appendingPathComponent("ve-ai-\(UUID().uuidString.prefix(8))")
     try FileManager.default.createDirectory(at:directory,withIntermediateDirectories:true)
@@ -170,6 +170,102 @@ func runAIToolChecks(video: URL?,music: URL?) throws {
     guard rampCall.ok,editor.project.clips[0].speedRamp?.count == 6 else { throw fail("set_speed_ramp failed: \(rampCall)") }
     _=try call("history",["action":"undo"])
     print(String(format:"PASS speed 2×/0.5×/hero ramp: frames match mapped source Δ%.1f (unmapped Δ%.1f), audio follows, 2× export %lld ms, MCP ramp",worstMatch,bestOther,exported))
+
+    if let footage {
+        // AI Vision: analyse a 9 s video (3 s abstract picture, 3 s "BONJOUR PARIS" on white, 3 s dark grey) into a temporary cache.
+        FootageIndexer.folderOverride=directory.appendingPathComponent("vision")
+        defer { FootageIndexer.folderOverride=nil; FootageIndexer.shared.reset() }
+        FootageIndexer.shared.reset()
+        guard FootageIndexer.shared.prepare(paths:[footage.path]) == 1 else { throw fail("Footage was not queued") }
+        let analysisDeadline=Date().addingTimeInterval(120)
+        while FootageIndexer.shared.isAnalyzing(),Date()<analysisDeadline { RunLoop.main.run(until:Date().addingTimeInterval(0.1)) }
+        guard let index=FootageIndexer.shared.snapshot()[footage.path],index.samples.count == 9,FootageIndexer.cached(footage.path) == index else { throw fail("Footage analysis missing or not cached") }
+        let fullLength=try MediaProbe(footage.path).duration
+        var clip=VideoClip(path:footage.path,duration:fullLength)
+        var p=try Project().replacingClips([clip])
+        let text=FootageSearch.search(FootageIndexer.query("bonjour"),project:p,indexes:[footage.path:index]).filter { $0.kind == .onScreenText }
+        guard text.count == 1,text[0].start == 3000,text[0].end == 6000 else { throw fail("On-screen text hits \(text)") }
+        // Whatever Vision recognised in the last third is found by its own label, through a 2× speed-up.
+        guard let label=index.samples.filter({ $0.time>6000 }).flatMap({ $0.labels.filter { $0.value>=0.3 }.map(\.key) }).first else { throw fail("No labels in dark section: \(index.samples.map(\.labels))") }
+        clip=clip.withSpeed(2); p=try Project().replacingClips([clip])
+        let seen=FootageSearch.search(FootageIndexer.query(label.replacingOccurrences(of:"_",with:" ")),project:p,indexes:[footage.path:index]).filter { $0.kind == .visual }
+        guard seen.contains(where:{ $0.start>=2750 && $0.start<=3250 && $0.end == 4500 }) else { throw fail("Label \(label) hits at 2×: \(seen)") }
+        // MCP search on the open project, then undo the test project.
+        var footageProject=editor.project; footageProject=try footageProject.replacingClips([VideoClip(path:footage.path,duration:fullLength)])
+        editor.commit(footageProject,name:"footage")
+        let found=try call("search_footage",["query":"BONJOUR PARIS","wait_seconds":5])
+        let mcpHits=found.value["hits"] as? [[String:Any]] ?? []
+        guard found.ok,mcpHits.first?["kind"] as? String == "text",(found.value["analysed_videos"] as? NSNumber)?.intValue == 1 else { throw fail("search_footage failed: \(found)") }
+        _=try call("history",["action":"undo"])
+        // Picture quality: crisp text frames score far above the flat dark ones; text has a salient subject.
+        let textFrames=index.samples.filter { (3000..<6000).contains($0.time) },darkFrames=index.samples.filter { $0.time>6000 }
+        guard textFrames.allSatisfy({ ($0.sharpness ?? 0)>0.8 && $0.subject != nil }),darkFrames.allSatisfy({ ($0.sharpness ?? 1)<0.2 }) else {
+            throw fail("Sharpness/subject text \(textFrames.map { ($0.sharpness,$0.subject) }) dark \(darkFrames.map(\.sharpness))")
+        }
+        if #available(macOS 15.0, *) { guard index.samples.allSatisfy({ $0.aesthetics != nil }) else { throw fail("Aesthetics missing") } }
+        print(String(format:"PASS AI Vision quality: text sharpness ≥ %.2f with subject, dark ≤ %.2f%@",textFrames.compactMap(\.sharpness).min() ?? 0,darkFrames.compactMap(\.sharpness).max() ?? 0,
+                     index.samples.first?.aesthetics == nil ? "" : ", aesthetics scored"))
+
+        // Highlight reel over two copies of the clip, 2 s pieces on the 120 BPM click track, without and with AI confirmation.
+        if let music {
+            var reelBase=try Project().replacingClips([VideoClip(path:footage.path,duration:fullLength),VideoClip(path:footage.path,duration:fullLength)])
+            reelBase.backgroundMusic=[BackgroundMusic(path:music.path,duration:Int64(CMTimeGetSeconds(AVURLAsset(url:music).duration)*1000))]
+            var options=HighlightOptions(query:label.replacingOccurrences(of:"_",with:" "),seconds:2)
+            options.requireComplete=false
+            let indexes=[footage.path:index]
+            let quiet=try HighlightMaker.plan(options,project:reelBase,indexes:indexes,tools:ToolSettings(),runner:CommandRunner()) { _ in }
+            let (reel,aligned)=try reelBase.highlightReel(quiet.picks,beats:quiet.beats,length:2000)
+            let cuts=reel.placements.map(\.end),beats=quiet.beats ?? []
+            guard quiet.picks.count == 2,aligned == 2,reel.clips.allSatisfy({ abs($0.duration-2000)<=100 && $0.sourceStart>=5500 }),
+                  cuts.allSatisfy({ cut in beats.contains { abs($0-cut)<=3 } }) else {
+                throw fail("Highlight reel \(quiet.picks) aligned \(aligned) clips \(reel.clips.map { ($0.sourceStart,$0.duration) })")
+            }
+            // Fake Claude: rejects clip 1's frames; records its arguments; checks the frame files exist.
+            let log=directory.appendingPathComponent("claude-args.txt")
+            let claudeScript="""
+            #!/bin/sh
+            echo "$@" > '\(log.path)'
+            prompt=$(cat)
+            frames=""
+            for id in $(echo "$prompt" | sed -n 's/^- id \\(c[0-9]*_[0-9]*\\):.*/\\1/p'); do
+              [ -f "$id.jpg" ] || { echo '{"is_error":true,"result":"missing frame"}'; exit 1; }
+              case $id in c1_*) ok=false ;; *) ok=true ;; esac
+              frames="$frames{\\"id\\":\\"$id\\",\\"shows_target\\":$ok,\\"fully_visible\\":true,\\"sharp\\":true},"
+            done
+            echo "{\\"structured_output\\":{\\"frames\\":[${frames%,}]}}"
+            """
+            let fake=directory.appendingPathComponent("claude-vision"); try claudeScript.write(to:fake,atomically:true,encoding:.utf8); chmod(fake.path,0o755)
+            var claudeTools=ToolSettings(codex:directory.appendingPathComponent("none").path,claude:fake.path); claudeTools.model = .claude
+            options.confirm=true
+            let checked=try HighlightMaker.plan(options,project:reelBase,indexes:indexes,tools:claudeTools,runner:CommandRunner()) { _ in }
+            let args=(try? String(contentsOf:log,encoding:.utf8)) ?? ""
+            guard checked.picks.count == 1,checked.picks[0].clipID == reelBase.clips[1].id,checked.rejected == 1,checked.confirmedBy == .claude,
+                  args.contains("--tools Read"),args.contains("--allowedTools Read") else { throw fail("Claude confirmation \(checked) args \(args)") }
+            // Fake Codex: needs --image for every frame and writes the answer to -o.
+            let codexScript="""
+            #!/bin/sh
+            out=""; images=0
+            while [ $# -gt 0 ]; do
+              case "$1" in -o) out="$2"; shift ;; --image) [ -f "$2" ] && images=$((images+1)); shift ;; esac
+              shift
+            done
+            cat > /dev/null
+            echo "{\\"frames\\":[{\\"id\\":\\"c1_1\\",\\"shows_target\\":true,\\"fully_visible\\":true,\\"sharp\\":true},{\\"id\\":\\"c2_1\\",\\"shows_target\\":$([ $images -ge 2 ] && echo true || echo false),\\"fully_visible\\":true,\\"sharp\\":true}]}" > "$out"
+            """
+            let fakeCodex2=directory.appendingPathComponent("codex-vision"); try codexScript.write(to:fakeCodex2,atomically:true,encoding:.utf8); chmod(fakeCodex2.path,0o755)
+            var codexTools=ToolSettings(codex:fakeCodex2.path,claude:directory.appendingPathComponent("none").path); codexTools.model = .codex
+            let viaCodex=try HighlightMaker.plan(options,project:reelBase,indexes:indexes,tools:codexTools,runner:CommandRunner()) { _ in }
+            guard viaCodex.picks.count == 2,viaCodex.rejected == 0 else { throw fail("Codex confirmation \(viaCodex)") }
+            // MCP make_highlights on the open project, then undo.
+            editor.commit(reelBase,name:"highlights")
+            let made=try call("make_highlights",["query":options.query,"seconds":2,"require_complete":false])
+            guard made.ok,editor.project.clips.count == 2,abs(editor.project.duration-4000)<=100 else { throw fail("make_highlights failed: \(made)") }
+            _=try call("history",["action":"undo"]); _=try call("history",["action":"undo"])
+            print("PASS highlight reel: 2 pieces of ~2 s (\(reel.clips.map(\.duration)) ms) from source ≥ 5.5 s, cuts on beats \(cuts); Claude (Read tool) rejected 1 of 2; Codex got --image frames; MCP make_highlights")
+        }
+        let labelCount=Set(index.samples.flatMap(\.labels.keys)).count
+        print("PASS AI Vision: 9 samples cached, BONJOUR PARIS found at \(text[0].start)–\(text[0].end) ms, \(labelCount) labels (\"\(label)\" found at 2×), MCP search_footage")
+    }
 
     guard music != nil,let track=editor.project.music.first else { process.terminate(); return }
     // Music waveform: whole-file peaks, loud at each click (every 500 ms) and quiet between them.
