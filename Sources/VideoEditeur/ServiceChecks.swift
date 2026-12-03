@@ -32,6 +32,24 @@ func runServiceChecks(video: URL, directory: URL) throws {
     try json.write(to:jobDir.appendingPathComponent("batch-0.json"))
     let result=try GenerationJob(directory:jobDir,tools:fixtureTools).run(video:video,duration:3000,status:{_ in},partial:{_ in})
     try require(result.count == 4 && result[2].text == "你好","Retry uses completed transcription and translation checkpoint")
+    // On-screen subtitles: no ffmpeg/Python needed, recognised cues are clipped, checkpointed and then translated.
+    let pictureDir=directory.appendingPathComponent("picture-job")
+    let pictureTools=ToolSettings(ffmpeg:"/missing/ffmpeg",python:"/missing/python",codex:"/usr/bin/false",skill:jobDir.path)
+    let pictureJob=GenerationJob(directory:pictureDir,tools:pictureTools)
+    pictureJob.recognizer={ _ in [Cue(language:.fr,start:0,end:1500,text:"Bonjour"),Cue(language:.fr,start:2500,end:9000,text:"Au revoir"),Cue(language:.fr,start:5000,end:6000,text:"Après la fin")] }
+    var picturePartial: [Cue]=[]
+    do { _=try pictureJob.run(video:video,duration:3000,status:{_ in},partial:{picturePartial=$0}); throw SubtitleError.invalid("translation should fail") }
+    catch {
+        let checkpoint=(try? Data(contentsOf:pictureDir.appendingPathComponent("source.json"))).flatMap { try? JSONDecoder().decode([Cue].self,from:$0) }
+        try require(error.localizedDescription.contains("false") && picturePartial.map(\.text) == ["Bonjour","Au revoir"] && picturePartial[1].end == 3000 && checkpoint == picturePartial,
+                    "On-screen subtitles skip ffmpeg/Whisper, clip to the project and checkpoint before translating")
+    }
+    let emptyJob=GenerationJob(directory:directory.appendingPathComponent("picture-empty"),tools:pictureTools); emptyJob.recognizer={ _ in [] }
+    do { _=try emptyJob.run(video:video,duration:3000,status:{_ in},partial:{_ in}); throw SubtitleError.invalid("empty recognition accepted") }
+    catch { try require(error.localizedDescription == L("没有在所选区域识别到字幕，可重新框选识别区域再试"),"No recognised text asks for another area") }
+    let sameJob=GenerationJob(directory:directory.appendingPathComponent("picture-same"),tools:ToolSettings(ffmpeg:"/missing",python:"/missing",codex:"/missing",skill:"/missing"),languages:GenerationLanguages(source:.fr,target:.fr))
+    sameJob.recognizer={ _ in [Cue(language:.fr,start:0,end:1000,text:"Bonjour")] }
+    try require((try sameJob.run(video:video,duration:3000,status:{_ in},partial:{_ in})).map(\.text) == ["Bonjour"],"Recognition only (same language) needs no model or skill")
     let asset=AVURLAsset(url:video); var project=Project(); project.videoPath=video.path; project.duration=Int64(CMTimeGetSeconds(asset.duration)*1000)
     project.cues=[Cue(language:.zh,start:0,end:project.duration,text:"取消测试")]
     let protected=directory.appendingPathComponent("cancelled.mp4"),original=Data("existing destination".utf8)

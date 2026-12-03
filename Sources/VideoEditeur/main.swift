@@ -122,6 +122,23 @@ if CommandLine.arguments.count == 2,CommandLine.arguments[1] == "--mcp" {
 } else if CommandLine.arguments.contains("--check-close") {
     _=NSApplication.shared
     do { try runCloseChecks(); exit(0) } catch { fputs("\(error)\n",stderr); exit(1) }
+} else if CommandLine.arguments.count >= 4,CommandLine.arguments[1] == "--smoke-ocr" {
+    // --smoke-ocr video|project.frzh out.srt [bottom20|bottom30|bottom40|top20|x,y,w,h] [fr|en|zh]: on-screen subtitles by Apple Vision, no translation.
+    _=NSApplication.shared
+    do {
+        let input=URL(fileURLWithPath:CommandLine.arguments[2]), output=URL(fileURLWithPath:CommandLine.arguments[3])
+        var p: Project
+        if input.pathExtension.lowercased() == "frzh" { p=try Project.read(input) }
+        else { let asset=AVURLAsset(url:input); p=Project(); p.videoPath=input.path; p.duration=Int64(CMTimeGetSeconds(asset.duration)*1000) }
+        let region=CommandLine.arguments.count > 4 ? try PictureRegion.parse(CommandLine.arguments[4]) : .default
+        let language=CommandLine.arguments.count > 5 ? Language(rawValue:CommandLine.arguments[5]) ?? .fr : .fr
+        let started=Date()
+        let scan=try ScreenOCR.recognise(project:p,language:language,region:region,isCancelled:{ false },status:{ print($0) })
+        try SRT.encode(scan.cues).write(to:output,atomically:true,encoding:.utf8)
+        for cue in scan.cues { print("CUE \(cue.start)-\(cue.end) \(cue.text)") }
+        print(String(format:"OCR_OK %d cues · text top %@ · translation y %@ · %.1f s",scan.cues.count,scan.textTop.map { String(format:"%.3f",$0) } ?? "-",scan.textTop.map { String(format:"%.3f",ScreenSubtitles.translationY(textTop:$0)) } ?? "-",Date().timeIntervalSince(started)))
+        exit(0)
+    } catch { fputs("\(error.localizedDescription)\n",stderr); exit(1) }
 } else if CommandLine.arguments.contains("--check-startup") {
     _=NSApplication.shared
     let editor=EditorController()

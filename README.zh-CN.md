@@ -152,6 +152,16 @@ open dist/VideoEditeur.app
 
 智能修补和整块修补是根据周围画面的插值修补，不是 AI 修复，也不做运动跟踪：细节丰富画面上的大字可能留下模糊区域，移动的文字不会被跟随。区域默认作用于当前片段全长，请按文字实际出现时间调整区间；位置固定于画面。去字先于新增字幕绘制，不影响应用内添加的字幕。原文件不变，设置按源视频时间保存在工程中，裁剪/分割后沿用。旧工程中的区域保持纯色方式。轨道缩略图仍展示原素材。
 
+## 识别画面字幕（文字识别）
+
+视频里已经压有字幕时，在 **生成字幕 › 字幕来源 › 画面中已有的字幕（文字识别）** 读取画面文字，代替语音转写：
+
+1. 选择视频语言（法语或英语）和目标语言。对话框显示一帧画面，在画面上拖动鼠标框选字幕所在区域（默认底部 20%，**重置** 恢复）。选择和区域会被记住。
+2. 按与预览相同的合成每秒读取三次主轨画面（跟随裁剪、变速和空档；不含附加轨道、区域去字、LUT 和字幕）。文字识别使用本机 Apple Vision，画面不会上传。白色/浅色文字和无描边黄色字幕都能识别；框选较宽时会忽略边缘的台标和时间。
+3. 读取结果合并为带时间的字幕；目标语言不同时，用所选模型（Codex 或 Claude）翻译，并提示模型原文来自 OCR、可能有识别错误。译文放在原字幕上方，原文行隐藏（点眼睛图标可重新显示）；已有的目标语言样式保持不变。源语言与目标语言相同时只添加识别出的字幕。
+
+只读取框内画面：请只框住字幕；没有识别到时可重新框选。特殊字体、低分辨率或复杂背景下仍可能有识别错误。AI 也可以启动同一任务（“识别视频里的法语字幕，翻译成中文”），MCP 提供 `recognize_screen_subtitles`（`source_language`、`target_language`，可选 `region`，归一化坐标，y 向下）。
+
 ## 字幕文件导出
 
 导出对话框中勾选 **同时导出字幕文件（SRT）**（会记住上次选择；工程没有字幕时不可用），视频导出成功后在旁边按字幕语言各保存一个 `<视频名>.<语言>.srt`，时间按导出速度计算并截到视频长度；文字轨道是画面标题，不导出。**只导出字幕** 不导出视频，直接在导出目录保存 `<源视频名>.<语言>.srt`（同名时编号 `-2`、`-3`…，不覆盖），并在访达中显示。
@@ -260,7 +270,7 @@ LUT 在亮度/对比度/饱和度之后、区域去字之前应用，预览、�
 | 画面内容 | “删掉有车的镜头” · “把有狗的那段慢放” · “给海边那段加子弹时间” · “每个海边镜头保留最精彩的 3 秒并卡点” |
 | 组合 | “删掉第二段，其余片段加暖色胶片风格，最后一段慢放” |
 
-AI 不能导出视频、生成或翻译字幕、导入素材、修改字幕字体/字号/位置等样式、移动音乐或调整音量、添加叠化；锁定的轨道会被拒绝修改。
+AI 不能导出视频、把语音转写为字幕（可以启动识别画面中已有的字幕）、导入素材、修改字幕字体/字号/位置等样式、移动音乐或调整音量、添加叠化；锁定的轨道会被拒绝修改。
 
 **MCP**：Claude、ChatGPT/Codex 等 MCP 客户端可以直接编辑应用中打开的工程。在 **AI › 允许 MCP 连接** 开启后，按 **AI › MCP 连接说明…** 中的配置添加，例如：
 
@@ -268,7 +278,7 @@ AI 不能导出视频、生成或翻译字幕、导入素材、修改字幕字�
 claude mcp add video-editeur -- /Applications/VideoEditeur.app/Contents/MacOS/VideoEditeur --mcp
 ```
 
-`VideoEditeur --mcp` 通过 stdio 提供 MCP，并经 `~/Library/Application Support/VideoEditeur/mcp.sock`（权限 0600，只接受同一用户）转发给正在运行的应用；应用未运行时会打开一次。工具：`get_project`、`list_subtitles`、`add_subtitle`、`edit_subtitle`、`delete_subtitles`、`split_clip`、`trim_clip`、`delete_clip`、`move_clip`、`set_clip_effects`、`set_speed`、`set_speed_ramp`、`list_looks`、`set_look`、`detect_beats`、`auto_cut_to_beat`、`search_footage`、`make_highlights`、`seek`、`playback`、`history`（撤销/重做）、`save_project`。时间为整数毫秒；每次编辑是一步撤销，与手动编辑使用相同的校验和锁定规则，被拒绝时返回错误而不弹窗；任务运行或对话框打开时拒绝编辑；不提供导出。在客户端里可以说“看一下我现在的工程有哪些片段”“播放头跳到 30 秒并播放”“撤销上一步”“保存工程”。
+`VideoEditeur --mcp` 通过 stdio 提供 MCP，并经 `~/Library/Application Support/VideoEditeur/mcp.sock`（权限 0600，只接受同一用户）转发给正在运行的应用；应用未运行时会打开一次。工具：`get_project`、`list_subtitles`、`add_subtitle`、`edit_subtitle`、`delete_subtitles`、`split_clip`、`trim_clip`、`delete_clip`、`move_clip`、`set_clip_effects`、`set_speed`、`set_speed_ramp`、`list_looks`、`set_look`、`detect_beats`、`auto_cut_to_beat`、`search_footage`、`make_highlights`、`recognize_screen_subtitles`、`seek`、`playback`、`history`（撤销/重做）、`save_project`。时间为整数毫秒；每次编辑是一步撤销，与手动编辑使用相同的校验和锁定规则，被拒绝时返回错误而不弹窗；任务运行或对话框打开时拒绝编辑；不提供导出。在客户端里可以说“看一下我现在的工程有哪些片段”“播放头跳到 30 秒并播放”“撤销上一步”“保存工程”。
 
 ## AI 账户
 
@@ -318,6 +328,8 @@ dist/VideoEditeur.app/Contents/MacOS/VideoEditeur --smoke-export input.mp4 /tmp/
 dist/VideoEditeur.app/Contents/MacOS/VideoEditeur --smoke-services input.mp4 /tmp/video-editeur-service-checks
 # MCP stdio ↔ 应用桥接、LUT 渲染、片段变速/曲线、音乐波形、节拍检测与自动卡点、AI Vision（媒体参数均可省略）
 dist/VideoEditeur.app/Contents/MacOS/VideoEditeur --check-ai-tools input.mp4 music.m4a footage.mp4
+# 本机识别画面字幕（不用模型、不联网）；区域 bottom20/top20/x,y,w,h，语言 fr/en
+dist/VideoEditeur.app/Contents/MacOS/VideoEditeur --smoke-ocr input.mp4 /tmp/ocr.srt bottom20 fr
 # 真实 Whisper + 所选模型（Codex 或 Claude）翻译的集成测试，会使用模型与账户额度
 dist/VideoEditeur.app/Contents/MacOS/VideoEditeur --smoke-generate french.mp4 /tmp/video-editeur-generation
 ```

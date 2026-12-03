@@ -1141,43 +1141,95 @@ final class EditorController: NSViewController, NSTableViewDataSource, NSTableVi
         var filesOnly: Bool
         /// Lines of a lyrics text file to place on the timeline using the transcription times.
         var lyrics: [String]? = nil
+        /// Read subtitles already in the picture from this region instead of transcribing speech.
+        var picture: PictureRegion? = nil
     }
     func chooseGenerationLanguages() -> GenerationOptions? {
         let alert=NSAlert(); alert.messageText=L("生成字幕")
         alert.informativeText=L("选择视频语言和目标语言；相同语言只生成转写字幕。")
-        let box=NSView(frame:NSRect(x:0,y:0,width:430,height:140))
-        let source=NSPopUpButton(frame:NSRect(x:140,y:100,width:270,height:28))
-        let target=NSPopUpButton(frame:NSRect(x:140,y:60,width:270,height:28))
+        final class Box: NSView { override var isFlipped: Bool { true } }
+        let box=Box(frame:NSRect(x:0,y:0,width:480,height:176))
+        let mode=ActionPopUp(frame:NSRect(x:140,y:0,width:340,height:28),items:[L("视频中的语音（转写）"),L("画面中已有的字幕（文字识别）")]) {}
+        mode.identifier=NSUserInterfaceItemIdentifier("generateSource")
+        let source=NSPopUpButton(frame:NSRect(x:140,y:40,width:340,height:28))
+        let target=NSPopUpButton(frame:NSRect(x:140,y:80,width:340,height:28))
         let sources: [Language]=[.fr,.en], targets: [Language]=[.zh,.en,.fr]
         source.addItems(withTitles:sources.map(\.title)); target.addItems(withTitles:targets.map(\.title))
         let defaults=project.generationLanguages ?? GenerationLanguages()
         source.selectItem(at:sources.firstIndex(of:defaults.source) ?? 0); target.selectItem(at:targets.firstIndex(of:defaults.target) ?? 0)
-        for (title,y) in [(L("视频语言"),104.0),(L("目标语言"),64.0)] {
+        for (title,y) in [(L("字幕来源"),2.0),(L("视频语言"),42.0),(L("目标语言"),82.0)] {
             let text=label(title,size:12); text.frame=NSRect(x:0,y:y,width:135,height:24); box.addSubview(text)
         }
         let filesOnly=NSButton(checkboxWithTitle:L("仅生成 SRT 字幕文件（不添加到视频）"),target:nil,action:nil)
         filesOnly.identifier=NSUserInterfaceItemIdentifier("generateSRTOnly")
-        filesOnly.state = .off; filesOnly.frame=NSRect(x:0,y:15,width:430,height:28)
-        box.addSubview(filesOnly)
-        box.addSubview(source); box.addSubview(target); alert.accessoryView=box
+        filesOnly.state = .off; filesOnly.frame=NSRect(x:0,y:124,width:480,height:28)
+        // On-screen subtitles: drag on the picture at the playhead to frame where they are.
+        let picker=RegionPicker(frame:NSRect(x:0,y:120,width:480,height:270),region:PictureSubtitleSettings.region ?? .default)
+        let note=label(L("在画面上拖动鼠标框选字幕所在区域；本机文字识别，画面不上传"),size:11,color:muted); note.frame=NSRect(x:0,y:394,width:480,height:30); note.maximumNumberOfLines=2; note.lineBreakMode = .byWordWrapping; note.cell?.wraps=true
+        let reset=ActionButton(L("恢复默认（下方 20%）")) { [weak picker] in picker?.reset() }; reset.frame=NSRect(x:0,y:426,width:220,height:28)
+        box.addSubview(mode); box.addSubview(filesOnly); box.addSubview(source); box.addSubview(target)
+        for v in [picker,note,reset] as [NSView] { box.addSubview(v) }
+        func update() {
+            let picture=mode.indexOfSelectedItem == 1
+            for v in [picker,note,reset] as [NSView] { v.isHidden = !picture }
+            filesOnly.isHidden=picture
+            box.setFrameSize(NSSize(width:480,height:picture ? 460 : 156))
+            alert.layout()
+        }
+        mode.actionBlock=update
+        mode.selectItem(at:PictureSubtitleSettings.enabled ? 1 : 0)
+        alert.accessoryView=box; update()
+        let frameTime=current, snapshot=project
+        DispatchQueue.global(qos:.userInitiated).async { [weak picker] in
+            let image=ScreenOCR.previewFrame(project:snapshot,time:frameTime)
+            DispatchQueue.main.async {
+                guard let picker else { return }
+                if let image { picker.image=image; picker.window?.invalidateCursorRects(for:picker) }
+                else { note.stringValue=L("无法读取画面，使用默认区域")+" · "+L("在画面上拖动鼠标框选字幕所在区域") }
+            }
+        }
         alert.addButton(withTitle:L("生成")); alert.addButton(withTitle:L("取消"))
         guard alert.runModal() == .alertFirstButtonReturn else { return nil }
-        return GenerationOptions(languages:GenerationLanguages(source:sources[source.indexOfSelectedItem],target:targets[target.indexOfSelectedItem]),filesOnly:filesOnly.state == .on)
+        let picture=mode.indexOfSelectedItem == 1
+        PictureSubtitleSettings.enabled=picture
+        if picture { PictureSubtitleSettings.region=picker.region }
+        return GenerationOptions(languages:GenerationLanguages(source:sources[source.indexOfSelectedItem],target:targets[target.indexOfSelectedItem]),
+                                 filesOnly:!picture && filesOnly.state == .on,picture:picture ? picker.region : nil)
     }
     func generate() {
         guard !busy else { return }
         guard hasTimelineMedia else { return }
         guard let options=project.isAudioOnly ? chooseAudioLanguage() : chooseGenerationLanguages() else { return }
-        let languages=options.languages
-        if options.filesOnly { generateSubtitleFiles(languages:languages); return }
+        if options.filesOnly { generateSubtitleFiles(languages:options.languages); return }
+        startGeneration(options,interactive:true)
+    }
+    /// Runs subtitle generation (speech, or on-screen subtitles when `options.picture` is set). Interactive runs ask
+    /// before replacing subtitles and show errors; AI/MCP runs replace directly and report through `done`.
+    func startGeneration(_ options: GenerationOptions, interactive: Bool, done: ((Result<String,Error>)->Void)? = nil) {
+        let languages=options.languages, picture=options.picture
         let cachedLanguages=retryDirectory.flatMap { try? Data(contentsOf:$0.appendingPathComponent("languages.json")) }.flatMap { try? JSONDecoder().decode(GenerationLanguages.self,from:$0) } ?? GenerationLanguages()
-        let retry=languages == cachedLanguages ? retryDirectory : nil
-        if retry == nil && project.cues.contains(where: { $0.trackID == nil }) {
+        var retry=languages == cachedLanguages ? retryDirectory : nil
+        // A checkpoint is reused only for the same source: speech, or the same on-screen region.
+        if let folder=retry, (try? String(contentsOf:folder.appendingPathComponent("picture.txt"),encoding:.utf8)) != picture?.key { retry=nil }
+        if interactive, retry == nil, project.cues.contains(where: { $0.trackID == nil }) {
             let alert=NSAlert(); alert.messageText=L("重新生成将替换现有字幕"); alert.informativeText=L("人工修改的字幕将被替换，完成后可通过撤销恢复。"); alert.addButton(withTitle:L("重新生成")); alert.addButton(withTitle:L("取消"))
             guard alert.runModal() == .alertFirstButtonReturn else { return }
         }
-        do { try ToolSettings.current.validate() } catch { showError(error); return }
+        do {
+            if picture != nil { try ToolSettings.current.validateRecognition(translate:languages.source != languages.target) } else { try ToolSettings.current.validate() }
+        } catch { if interactive { showError(error) }; done?(.failure(error)); return }
         let original=project, job=GenerationJob(directory:retry ?? supportDirectory.appendingPathComponent("Jobs/\(UUID().uuidString)"),languages:languages)
+        let textTopFile=job.directory.appendingPathComponent("text-top.txt")
+        if let picture {
+            try? FileManager.default.createDirectory(at:job.directory,withIntermediateDirectories:true)
+            try? picture.key.write(to:job.directory.appendingPathComponent("picture.txt"),atomically:true,encoding:.utf8)
+            job.recognizer={ [runner=job.runner] status in
+                let scan=try ScreenOCR.recognise(project:original,language:languages.source,region:picture,isCancelled:{ runner.isCancelled },status:status)
+                if let top=scan.textTop { try? String(top).write(to:textTopFile,atomically:true,encoding:.utf8) }
+                return scan.cues
+            }
+        }
+        let hadTarget=original.cues.contains { $0.trackID == nil && $0.language == languages.target }
         var generated=project; generated.generationLanguages=languages; generated.restoreSubtitleLanguages([languages.source,languages.target])
         for language in [languages.source,languages.target] { generated.setVisible(true,for:language) }
         if languages.source != .zh && languages.target != .zh && languages.source != languages.target {
@@ -1192,21 +1244,28 @@ final class EditorController: NSViewController, NSTableViewDataSource, NSTableVi
         generation=job; retryDirectory=job.directory; UserDefaults.standard.set(job.directory.path,forKey:"pendingJob"); setBusy(true); player.pause()
         DispatchQueue.global(qos:.userInitiated).async { [weak self] in
             do {
-                let transcriptionInput=try self?.prepareTranscriptionInput(project:original,job:job) ?? URL(fileURLWithPath:original.videoPath)
+                // On-screen subtitles read the picture; speech needs the edited audio.
+                let transcriptionInput=picture != nil ? URL(fileURLWithPath:original.videoPath) : (try self?.prepareTranscriptionInput(project:original,job:job) ?? URL(fileURLWithPath:original.videoPath))
                 let transcribed=try job.run(video:transcriptionInput,duration:original.duration,status:{ message in DispatchQueue.main.async { self?.statusLabel.stringValue=message } },partial:{ cues in DispatchQueue.main.async { guard let self, self.generation === job else { return }; self.project=generationProject; self.project.cues=cues+original.cues.filter{$0.trackID != nil}; self.selected=nil; self.refresh(); self.scheduleSave() } })
                 let result=options.lyrics.map { LyricAligner.align(lines:$0,transcription:transcribed,language:languages.source,lower:original.music.map(\.start).min() ?? 0,upper:original.duration) } ?? transcribed
                 if options.lyrics != nil,result.isEmpty { throw SubtitleError.invalid(L("歌词文本无法放到时间轴")) }
+                let textTop=(try? String(contentsOf:textTopFile,encoding:.utf8)).flatMap(Double.init)
                 DispatchQueue.main.async {
-                    guard let self, self.generation === job else { return }; self.project=original; var next=generationProject; next.cues=result+original.cues.filter{$0.trackID != nil}; self.commit(next,name:L("生成字幕"))
-                    self.generation=nil; self.retryDirectory=nil; UserDefaults.standard.removeObject(forKey:"pendingJob"); self.generateButton.title=L("生成字幕"); self.setBusy(false); self.statusLabel.stringValue=(options.lyrics.map { L("已按歌词文本放置 {0} / {1} 行", [String(result.count), String($0.count)]) } ?? L("字幕已生成 · {0} 条", [String(result.count)]))+(job.skippedTranslations>0 ? " · "+L("{0} 条未返回译文，已跳过", [String(job.skippedTranslations)]) : ""); self.persistNow()
+                    guard let self, self.generation === job else { return }; self.project=original; var next=generationProject; next.cues=result+original.cues.filter{$0.trackID != nil}
+                    if picture != nil { next.placeScreenTranslation(languages,textTop:textTop,hadTarget:hadTarget) }
+                    self.commit(next,name:picture != nil ? L("识别画面字幕") : L("生成字幕"))
+                    let message=(options.lyrics.map { L("已按歌词文本放置 {0} / {1} 行", [String(result.count), String($0.count)]) } ?? L("字幕已生成 · {0} 条", [String(result.count)]))+(job.skippedTranslations>0 ? " · "+L("{0} 条未返回译文，已跳过", [String(job.skippedTranslations)]) : "")
+                    self.generation=nil; self.retryDirectory=nil; UserDefaults.standard.removeObject(forKey:"pendingJob"); self.generateButton.title=L("生成字幕"); self.setBusy(false); self.statusLabel.stringValue=message; self.persistNow()
                     if let first=result.first { self.select(first.id) }
+                    done?(.success(message))
                 }
             } catch {
                 DispatchQueue.main.async {
                     guard let self, self.generation === job else { return }
                     let partial=self.project; self.project=original; self.commit(partial,name:L("生成部分字幕"))
                     self.generation=nil; self.setBusy(false); self.generateButton.title=L("继续字幕生成"); self.statusLabel.stringValue=L("生成已停止 · 已保留完成的字幕，可继续重试")
-                    self.persistNow(); if !job.runner.isCancelled { self.showError(error) }
+                    self.persistNow(); if interactive && !job.runner.isCancelled { self.showError(error) }
+                    done?(.failure(error))
                 }
             }
         }

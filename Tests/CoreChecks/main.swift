@@ -1029,5 +1029,99 @@ check("Highlight pieces follow beat spacing and clip speed, and grow into the so
     let (reel,aligned)=try q.highlightReel([pick],beats:beats,length:3000)
     return aligned == 1 && reel.clips[0].duration == 3332 && reel.clips[0].speed == 2 && reel.clips[0].sourceLength>=6660
 }
+
+// Burned-in subtitles read by on-device OCR: samples → cues (same rules as the Windows edition).
+do {
+    let step=ScreenSubtitles.interval
+    func samples(_ texts: String...) -> [(time: Int64, text: String)] { texts.enumerated().map { (Int64($0.offset)*step,$0.element) } }
+    check("Screen subtitles: misreadings and a missed sample stay in one cue, the next line starts a new one, flashes are dropped") {
+        let cues=ScreenSubtitles.group(samples("Bonjour à tous","Bonjour à tous","Bonjour a tou5","","Bonjour à tous","Merci beaucoup","Merci beaucoup","Merci beaucoup","xq","","",""),language:.fr,duration:60000)
+        return cues.count == 2 && cues[0].text == "Bonjour à tous" && cues[0].start == 0 && cues[0].end == 5*step
+            && cues[1].text == "Merci beaucoup" && cues[1].start == 5*step && cues[1].end == 8*step
+    }
+    check("Screen subtitles: a flicker joins two readings, cues end at the project end, no text gives no cues") {
+        let flicker=ScreenSubtitles.group(samples("On y va","On y va","##","On y va","On y va"),language:.fr,duration:60000)
+        let clipped=ScreenSubtitles.group(samples("Fin","Fin","Fin"),language:.fr,duration:2*step)
+        return flicker.count == 1 && flicker[0].end == 5*step && clipped.count == 1 && clipped[0].end == 2*step
+            && ScreenSubtitles.group(samples("","",""),language:.fr,duration:60000).isEmpty
+    }
+    check("Screen subtitles: centred lines only, top to bottom; Chinese without spaces; stray OCR symbols dropped") {
+        let fr=ScreenSubtitles.clean([OCRLine(text:"C'est parti",left:0.3,top:0.55,right:0.7,bottom:0.75),OCRLine(text:"Allez",left:0.4,top:0.2,right:0.6,bottom:0.4),
+                                      OCRLine(text:"TF1",left:0.9,top:0.1,right:0.98,bottom:0.2),OCRLine(text:"|| -- ||",left:0.4,top:0.8,right:0.6,bottom:0.9)],.fr)
+        let zh=ScreenSubtitles.clean([OCRLine(text:"你好",left:0.3,top:0.1,right:0.5,bottom:0.3),OCRLine(text:"世界",left:0.3,top:0.5,right:0.5,bottom:0.7)],.zh)
+        let noise=ScreenSubtitles.clean([OCRLine(text:"la tour Eiffel\" • et le * musée ! « oui »",left:0.2,top:0.1,right:0.8,bottom:0.3)],.fr)
+        return fr.text == "Allez C'est parti" && fr.top == 0.2 && zh.text == "你好世界" && noise.text == "la tour Eiffel et le musée ! « oui »"
+    }
+    check("Screen subtitles: a narrow drawn region keeps off-centre text, a wide one ignores corners") {
+        let line=[OCRLine(text:"Bonjour à tous",left:0,top:0.1,right:0.25,bottom:0.8)]
+        return ScreenSubtitles.clean(line,.fr,edges:false).text == "Bonjour à tous" && ScreenSubtitles.clean(line,.fr).text.isEmpty
+    }
+    check("Screen subtitles: similarity ignores case, accents and punctuation") {
+        ScreenSubtitles.similar("Bonjour à tous !","bonjour a tous") && !ScreenSubtitles.similar("Bonjour","Merci beaucoup")
+    }
+    check("Screen subtitles: region image keeps proportions, at most 1600 px wide, even sides; a one-line region is enlarged") {
+        let a=ScreenSubtitles.frameSize(videoWidth:3840,videoHeight:2160,region:.default)
+        let b=ScreenSubtitles.frameSize(videoWidth:1080,videoHeight:1920,region:try PictureRegion.parse("bottom30"))
+        let c=ScreenSubtitles.frameSize(videoWidth:1280,videoHeight:720,region:PictureRegion(x:0.25,y:0.88,width:0.5,height:0.05))
+        let d=ScreenSubtitles.frameSize(videoWidth:1280,videoHeight:720,region:PictureRegion(x:0.45,y:0.9,width:0.1,height:0.01).clamped)
+        return a == (1600,180) && b == (1080,576) && c == (1422,80) && d.height <= 3*22+1 && d.width%2 == 0 && d.height%2 == 0
+    }
+    check("Screen subtitles: region from two corners in any direction, kept inside the picture, top measured from the bottom") {
+        let drawn=PictureRegion.corners(0.9,0.95,0.3,0.85), outside=PictureRegion(x:0.9,y:0.99,width:0.5,height:0.001).clamped
+        let saved=try JSONDecoder().decode(PictureRegion.self,from:JSONEncoder().encode(drawn))
+        return abs(drawn.x-0.3)<1e-9 && abs(drawn.y-0.85)<1e-9 && abs(drawn.width-0.6)<1e-9 && abs(drawn.height-0.1)<1e-9
+            && outside.x+outside.width <= 1+1e-9 && outside.y+outside.height <= 1+1e-9 && outside.height >= PictureRegion.minimumSide
+            && abs(drawn.fromBottom(0)-0.15)<1e-9 && abs(PictureRegion.default.fromBottom(0.5)-0.1)<1e-9 && saved == drawn
+    }
+    check("Screen subtitles: translation sits above the text, inside the picture; the 90th percentile ignores one stray high line") {
+        let tops=[0.12,0.12,0.13,0.12,0.12,0.12,0.13,0.12,0.12,0.12,0.12,0.12,0.13,0.12,0.12,0.12,0.12,0.12,0.12,0.6]
+        return abs(ScreenSubtitles.translationY(textTop:0.12)-0.18)<1e-9 && ScreenSubtitles.translationY(textTop:0.95) == 0.92
+            && ScreenSubtitles.textTop(tops) == 0.13 && ScreenSubtitles.textTop([]) == nil
+    }
+    check("Screen subtitles: yellow ink separates yellow text from beige; white text only shows with the light ink") {
+        let rgb: [UInt8]=[235,188,30,255, 225,195,110,255, 250,250,250,255]
+        var light=[UInt8](repeating:0,count:3), yellow=[UInt8](repeating:0,count:3)
+        ScreenSubtitles.prepare(rgb,count:3,into:&light,ink:.light); ScreenSubtitles.prepare(rgb,count:3,into:&yellow,ink:.yellow)
+        return abs(Int(light[0])-Int(light[1])) < 10 && Int(yellow[1])-Int(yellow[0]) >= 80 && light[2] < 10 && yellow[2] == 255
+    }
+    check("Screen subtitles: scoring prefers whole words over broken or misread ones") {
+        ScreenSubtitles.score("Ce petit bébé s'appelle Camille.",.fr) > ScreenSubtitles.score("Ce to t petit bébé s'appelle C ille.",.fr)
+            && ScreenSubtitles.score("Cest un beau matin de mai",.fr) > ScreenSubtitles.score("nrC'est un beaunnatln de mai",.fr)
+            && ScreenSubtitles.score("et Camille est déià actionnaire de son avenir.",.fr) > ScreenSubtitles.score("ille",.fr)
+            && ScreenSubtitles.score("Il a 1 000 euros à 18 ans.",.fr) > ScreenSubtitles.score("Il a I OOO euros à I8 ans.",.fr)
+    }
+    check("Screen subtitles: a clearly better ink is used alone, the other only when it finds nothing") {
+        let choice=ScreenSubtitles.InkChoice(); var calls: [ScreenSubtitles.Ink]=[]
+        for _ in 0..<25 { _=choice.read(.fr) { ink in calls.append(ink); return ink == .yellow ? ("a le nez de sa maman",0.2) : ("a le nez e sa mama",0.2) } }
+        calls=[]
+        let settled=choice.read(.fr) { ink in calls.append(ink); return ink == .yellow ? ("",nil) : ("Merci",0.3) }
+        return choice.settled == .yellow && calls == [.yellow,.light] && settled.text == "Merci"
+    }
+    check("AI: on-screen subtitles use the saved area unless a region is given; bad languages or regions are refused") {
+        let drawn=PictureRegion.corners(0.9,0.95,0.3,0.85)
+        let a=try ScreenSubtitles.request(["source_language":"fr","target_language":"zh"],saved:drawn)
+        let top=try ScreenSubtitles.request(["source_language":"en","target_language":"fr","region":["x":0,"y":0,"width":1,"height":0.2]],saved:nil)
+        func rejects(_ args: [String:Any]) -> Bool { (try? ScreenSubtitles.request(args,saved:nil)) == nil }
+        let fallback=try ScreenSubtitles.request([:],saved:nil)
+        return a.languages == GenerationLanguages(source:.fr,target:.zh) && a.region == drawn
+            && top.languages == GenerationLanguages(source:.en,target:.fr) && top.region == PictureRegion(x:0,y:0,width:1,height:0.2)
+            && fallback.region == .default
+            && rejects(["source_language":"de","target_language":"zh"]) && rejects(["source_language":"fr","target_language":"zh","region":["x":0,"y":1.5,"width":1,"height":0.2]])
+            && rejects(["source_language":"fr","target_language":"zh","region":"bottom"])
+    }
+    check("Screen subtitles: the recognised row is hidden and a new translation sits above the text; a styled one keeps its place") {
+        var p=Project(); p.duration=10000
+        p.placeScreenTranslation(GenerationLanguages(source:.fr,target:.zh),textTop:0.2,hadTarget:false)
+        let zh=p.style(for:Cue(language:.zh,start:0,end:1,text:""))
+        var kept=Project(); kept.duration=10000; kept.placeScreenTranslation(GenerationLanguages(source:.fr,target:.zh),textTop:0.2,hadTarget:true)
+        var same=Project(); same.duration=10000; same.placeScreenTranslation(GenerationLanguages(source:.fr,target:.fr),textTop:0.2,hadTarget:false)
+        return !p.visible(.fr) && p.visible(.zh) && abs(zh.y-0.26)<1e-9
+            && !kept.visible(.fr) && kept.style(for:Cue(language:.zh,start:0,end:1,text:"")).y == SubtitleStyle.standard(.zh).y
+            && same.visible(.fr)
+    }
+    check("AI: recognize_screen_subtitles is offered to AI and MCP") {
+        AgentTools.editingTools.contains(AgentTools.screenSubtitles) && AgentTools.definitions.contains { $0["name"] as? String == AgentTools.screenSubtitles }
+    }
+}
 print("\(passed) passed, \(failures) failed")
 exit(failures == 0 ? 0:1)

@@ -251,6 +251,24 @@ extension EditorController {
             _=done.wait(timeout:.now()+2400)
             let message=try outcome.get()
             return try onMain { ["summary":message,"duration_ms":project.duration,"main_track":AgentTools.summary(project)["main_track"] ?? []] }
+        case AgentTools.screenSubtitles:
+            let (languages,region)=try ScreenSubtitles.request(arguments,saved:PictureSubtitleSettings.region)
+            let done=DispatchSemaphore(value:0)
+            var outcome: Result<String,Error> = .failure(SubtitleError.invalid(L("任务已取消")))
+            try onMain {
+                try agentReady()
+                guard hasTimelineMedia, !project.isAudioOnly else { throw SubtitleError.invalid(L("请先导入视频")) }
+                startGeneration(GenerationOptions(languages:languages,filesOnly:false,picture:region),interactive:false) { outcome=$0; done.signal() }
+            }
+            _=done.wait(timeout:.now()+7200)
+            let message=try outcome.get()
+            return try onMain {
+                let main=project.cues.filter { $0.trackID == nil }
+                return ["summary":message,"source_language":languages.source.rawValue,"target_language":languages.target.rawValue,
+                        "recognised":main.filter { $0.language == languages.source }.count,
+                        "translated":languages.source == languages.target ? 0 : main.filter { $0.language == languages.target }.count,
+                        "region":["x":region.x,"y":region.y,"width":region.width,"height":region.height]]
+            }
         case "search_footage":
             let text=(arguments["query"] as? String ?? "").trimmingCharacters(in:.whitespacesAndNewlines)
             guard !text.isEmpty else { throw SubtitleError.invalid(L("参数无效：{0}",["query"])) }

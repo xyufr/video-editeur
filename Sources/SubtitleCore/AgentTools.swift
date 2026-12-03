@@ -18,8 +18,11 @@ public enum AgentTools {
     /// Tools that change the project; AI may only plan these.
     public static let editingTools: [String] = [
         "add_subtitle", "edit_subtitle", "delete_subtitles", "split_clip", "trim_clip", "delete_clip", "move_clip",
-        "set_clip_effects", "set_speed", "set_speed_ramp", "set_look", "auto_cut_to_beat", "make_highlights"
+        "set_clip_effects", "set_speed", "set_speed_ramp", "set_look", "auto_cut_to_beat", "make_highlights", screenSubtitles
     ]
+    /// Burned-in subtitles read by on-device text recognition and translated by the configured model. A background
+    /// task run by the app (like Generate Subtitles), not a pure edit.
+    public static let screenSubtitles = "recognize_screen_subtitles"
 
     public static var definitions: [JSON] {[
         tool("get_project", "Summary of the open project: main-track clips, extra video tracks, music, subtitle languages and counts, playhead. Call this first; clip and music IDs come from here."),
@@ -59,6 +62,11 @@ public enum AgentTools {
         tool("make_highlights", "Highlight reel: in every main-track clip, finds the best window where the query is visible (on-device vision; with require_complete the subject must be sharp and not cut off by the frame edge), keeps only those windows back to back and removes clips without one. With beat_sync (default true when there is music) each piece ends on the music beat nearest to seconds, so every cut is on a beat. confirm_with_ai (MCP only, default false) sends up to 24 candidate frames to the user's Claude/Codex account to confirm a specific landmark or object, e.g. the Eiffel Tower rather than any tower.",
              object(["query": ["type": "string"], "seconds": ["type": "number", "minimum": 1, "maximum": 30], "beat_sync": ["type": "boolean"], "require_complete": ["type": "boolean"],
                      "confirm_with_ai": ["type": "boolean"], "music_id": ["type": "string"]], required: ["query"])),
+        tool(screenSubtitles, "Subtitles already burned into the video picture (hard subtitles): Apple Vision text recognition reads them on this Mac from the main track, the recognised text is translated by the user's configured Claude/Codex account into target_language (uses its quota; the picture is not uploaded), and the translation is placed just above them; the recognised original row is hidden. source_language is the language of the on-screen text (fr or en); target_language zh, en or fr (equal to the source: recognise only). region (optional) is where the subtitles are, normalized to the picture with y downwards from the top edge, e.g. {\"x\":0,\"y\":0.8,\"width\":1,\"height\":0.2} for the bottom 20% or y 0 for subtitles at the top; omit it to use the area last framed in Generate Subtitles (bottom 20% by default). Replaces existing subtitles of those two languages. Runs as a background task and is its own undo step.",
+             object(["source_language": ["type": "string", "enum": ["fr", "en"]], "target_language": ["type": "string", "enum": Language.allCases.map(\.rawValue)],
+                     "region": object(["x": ["type": "number", "minimum": 0, "maximum": 1], "y": ["type": "number", "minimum": 0, "maximum": 1],
+                                       "width": ["type": "number", "minimum": 0.03, "maximum": 1], "height": ["type": "number", "minimum": 0.03, "maximum": 1]], required: ["x", "y", "width", "height"])],
+                    required: ["source_language", "target_language"])),
         tool("seek", "Moves the playhead.", object(["time_ms": ms], required: ["time_ms"])),
         tool("playback", "Plays or pauses the preview.", object(["action": ["type": "string", "enum": ["play", "pause"]]], required: ["action"])),
         tool("history", "Undo or redo the last edit (each tool call is one undo step).", object(["action": ["type": "string", "enum": ["undo", "redo"]]], required: ["action"])),

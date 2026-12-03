@@ -156,6 +156,16 @@ When a project has audio but no video (for example, a new project with an MP3 ad
 
 Smart repair and patch are interpolation from the surrounding picture, not AI inpainting or motion tracking: large text over detailed scenery can leave a soft area, and moving text is not followed. The default time range covers the whole clip; adjust it to the text's actual appearance. Regions stay fixed in the frame and are drawn before app-added subtitles. Source files remain unchanged. Settings are saved using source-video times and follow trimming/splitting. Older projects keep their solid-colour regions. Filmstrip thumbnails still show the original source.
 
+## Subtitles already in the picture (text recognition)
+
+For videos with burned-in subtitles, **Generate Subtitles › Subtitle source › Subtitles already in the picture (text recognition)** reads them instead of transcribing the speech:
+
+1. Choose the video language (French or English) and the target language. A frame of the video is shown; drag on it to frame where the subtitles are (the default is the bottom 20%; **Reset** restores it). The choice and the area are remembered.
+2. The main track is read three times a second through the same composition as the preview (trims, speed and gaps are followed; added tracks, text removal, looks and subtitles are left out). Text recognition is Apple Vision on this Mac; the picture is not uploaded. White or light text and yellow text without an outline are both read; logos and clocks at the edges of a wide area are ignored.
+3. Readings are merged into timed cues and, when the target differs, translated by the selected model (Codex or Claude) with a note that the source is OCR and may contain recognition errors. The translation is placed just above the original subtitles and the original row is hidden (its eye icon shows it again); an existing target style is kept. With the same source and target language, only the recognised subtitles are added.
+
+Only the picture inside the area is read: frame it around the subtitles only, and frame again if nothing is found. Recognition errors can remain in unusual fonts, low resolution or busy backgrounds. AI can start the same task ("read the French subtitles in the video and translate them into Chinese"), and MCP offers it as `recognize_screen_subtitles` (`source_language`, `target_language`, optional `region` normalised with y downwards).
+
 ## Subtitle files with the video
 
 The export dialog has **Also export subtitle files (SRT)** under the output format (remembered between exports; greyed out when the project has no subtitles). After the video is written successfully, one SRT per subtitle language row is saved beside it as `<video name>.<language>.srt` (for example `Paris-subtitles.fr.srt`, `Paris-subtitles.zh.srt`), with times in export time (playback speed applied) and clipped to the video. Text tracks are on-screen titles and are not included. Files with the same names are replaced, like the video itself. **Subtitles Only** in the same dialog skips the video and writes the SRT files straight into the export folder as `<source video name>.<language>.srt` (numbered `-2`, `-3`… instead of replacing existing files), then shows them in Finder.
@@ -256,7 +266,7 @@ The model answers, for each frame, whether it shows the target, fully and sharpl
 claude mcp add video-editeur -- /Applications/VideoEditeur.app/Contents/MacOS/VideoEditeur --mcp
 ```
 
-`VideoEditeur --mcp` speaks MCP (JSON-RPC over stdio) and forwards each tool call to the running app through a Unix socket in `~/Library/Application Support/VideoEditeur/mcp.sock` (mode 0600, only the same user is accepted). If the app is not running it is opened once. Tools: `get_project`, `list_subtitles`, `add_subtitle`, `edit_subtitle`, `delete_subtitles`, `split_clip`, `trim_clip`, `delete_clip`, `move_clip`, `set_clip_effects`, `set_speed`, `set_speed_ramp`, `list_looks`, `set_look`, `detect_beats`, `auto_cut_to_beat`, `search_footage`, `make_highlights`, `seek`, `playback`, `history` (undo/redo) and `save_project`. Times are integer milliseconds. Each editing call is one undo step in the app and goes through the same validation and lock rules as manual edits; refused edits return an error instead of opening an alert. Edits are refused while a task is running or a dialog is open. Export is not exposed.
+`VideoEditeur --mcp` speaks MCP (JSON-RPC over stdio) and forwards each tool call to the running app through a Unix socket in `~/Library/Application Support/VideoEditeur/mcp.sock` (mode 0600, only the same user is accepted). If the app is not running it is opened once. Tools: `get_project`, `list_subtitles`, `add_subtitle`, `edit_subtitle`, `delete_subtitles`, `split_clip`, `trim_clip`, `delete_clip`, `move_clip`, `set_clip_effects`, `set_speed`, `set_speed_ramp`, `list_looks`, `set_look`, `detect_beats`, `auto_cut_to_beat`, `search_footage`, `make_highlights`, `recognize_screen_subtitles`, `seek`, `playback`, `history` (undo/redo) and `save_project`. Times are integer milliseconds. Each editing call is one undo step in the app and goes through the same validation and lock rules as manual edits; refused edits return an error instead of opening an alert. Edits are refused while a task is running or a dialog is open. Export is not exposed.
 
 **AI** (the **AI** button next to **Generate Subtitles**, or **AI → AI…**, `⌘K`) takes one sentence, such as *“cut to the beat every 2 beats and give every clip the Teal & Orange look at 70%”*; `@playhead` (`@播放头`) refers to the playhead. The model chosen in Settings (Codex or Claude CLI, the same paths used for translation, run read-only with a JSON schema) receives the project summary, up to 400 subtitles and the request, and returns a list of the editing tools above. The app checks each operation, skips any that fail validation, and applies the rest as **one** undo step, then shows the model's summary with what was done and what was not. Subtitle text and file names are sent to the model as untrusted data; only whitelisted editing operations can be returned. Using AI consumes the selected account's quota.
 
@@ -272,7 +282,7 @@ Example requests (Chinese or English; several can be combined in one request, wh
 | Picture content | "Delete the shots with cars" · "Slow down the part with the dog" · "Put a bullet-time ramp on the beach clip" · "Keep the best 3 s of every beach shot, on the beat" |
 | Combined | "Delete clip 2, give the rest the warm film look and slow down the last clip" |
 
-AI cannot export, generate or translate subtitles, import media, change subtitle styles (font, size, position), move music or change its volume, or add dissolves; edits on locked tracks are refused. With MCP, a client chat can also read the project, seek, play/pause, undo/redo and save ("What clips are in my project?", "Jump to 30 s and play", "Undo that", "Save the project").
+AI cannot export, transcribe speech into subtitles (it can start reading subtitles already in the picture), import media, change subtitle styles (font, size, position), move music or change its volume, or add dissolves; edits on locked tracks are refused. With MCP, a client chat can also read the project, seek, play/pause, undo/redo and save ("What clips are in my project?", "Jump to 30 s and play", "Undo that", "Save the project").
 
 ## AI account
 
@@ -326,6 +336,8 @@ dist/VideoEditeur.app/Contents/MacOS/VideoEditeur --smoke-export input.mp4 /tmp/
 dist/VideoEditeur.app/Contents/MacOS/VideoEditeur --smoke-services input.mp4 /tmp/video-editeur-service-checks
 # MCP stdio ↔ app bridge, LUT rendering, clip speed/ramps, music waveform, beat detection and auto cut, AI Vision (all media optional)
 dist/VideoEditeur.app/Contents/MacOS/VideoEditeur --check-ai-tools input.mp4 music.m4a footage.mp4
+# On-screen subtitle OCR on this Mac (no model, no network); region bottom20/top20/x,y,w,h, language fr/en
+dist/VideoEditeur.app/Contents/MacOS/VideoEditeur --smoke-ocr input.mp4 /tmp/ocr.srt bottom20 fr
 # Real Whisper + translation with the selected model (Codex or Claude): downloads/uses models and consumes account quota
 dist/VideoEditeur.app/Contents/MacOS/VideoEditeur --smoke-generate french.mp4 /tmp/video-editeur-generation
 ```
