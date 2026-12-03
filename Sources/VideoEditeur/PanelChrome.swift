@@ -40,7 +40,8 @@ extension EditorController {
     static let panelTabWidth: CGFloat=26
 
     func isAutoHidden(_ segment: Int) -> Bool {
-        panelToggles.isSelected(forSegment:segment) && UserDefaults.standard.bool(forKey:Self.autoHideKeys[segment]!)
+        guard let key=Self.autoHideKeys[segment] else { return false }
+        return panelToggles.isSelected(forSegment:segment) && UserDefaults.standard.bool(forKey:key)
     }
     func isPanelShown(_ segment: Int) -> Bool { panelToggles.isSelected(forSegment:segment) && !isAutoHidden(segment) }
 
@@ -62,11 +63,13 @@ extension EditorController {
 
     func setAutoHide(_ segment: Int,_ on: Bool) {
         view.window?.makeFirstResponder(nil)
-        UserDefaults.standard.set(on,forKey:Self.autoHideKeys[segment]!)
+        guard let key=Self.autoHideKeys[segment] else { return }
+        UserDefaults.standard.set(on,forKey:key)
         root.needsLayout=true; root.layoutSubtreeIfNeeded()
     }
     func setPanel(_ segment: Int, visible: Bool) {
-        if visible { UserDefaults.standard.set(false,forKey:Self.autoHideKeys[segment]!) }
+        // The timeline (segment 1) has no auto-hide.
+        if visible, let key=Self.autoHideKeys[segment] { UserDefaults.standard.set(false,forKey:key) }
         panelToggles.setSelected(visible,forSegment:segment)
         panelsChanged(panelToggles)
     }
