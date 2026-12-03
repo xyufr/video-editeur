@@ -323,6 +323,7 @@ MLX 优先，失败后尝试 faster-whisper。独立应用正常启动时可访�
 ```sh
 ./scripts/check.sh
 # 打包为 zip 分享（如 GitHub Release）：保留权限和签名，并检查解压后的应用
+# 应用未公证：其他 Mac 首次打开被拦截时，到 系统设置 › 隐私与安全性 › 仍要打开
 ./scripts/package-zip.sh
 # 正常 macOS 会话中验证渲染/编码（输入需是有效本地视频）
 dist/VideoEditeur.app/Contents/MacOS/VideoEditeur --smoke-export input.mp4 /tmp/output.mp4

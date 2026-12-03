@@ -909,4 +909,4 @@ Release 构建通过，65/65 核心检查通过；包含译文占位符一致性
 - 原因：v1.0 Release 中的 `VideoEditeur.app.zip` 由不记录 Unix 权限的工具压缩（`zipinfo` 显示 `fat`、`-rw----`），解压后 `Contents/MacOS/VideoEditeur` 没有执行权限，macOS 提示无法打开；签名本身有效。
 - 修改：新增 `scripts/package-zip.sh`（默认先构建，`--no-build` 只打包；`ditto -c -k --sequesterRsrc --keepParent`），打包后在临时目录解压，检查可执行权限、签名，并确认不含 `__pycache__`/`.DS_Store`；`.gitignore` 忽略 `dist/*.zip`。`build-app.sh` 每次重新复制 SubtitleSkill 并去掉 `__pycache__`、`.DS_Store`（此前包内带有 `.pyc`）。
 - 已执行：`./scripts/package-zip.sh` 通过（3.1 MB，33 项）；`unzip -Z` 显示 `unx`、`-rwxr-xr-x`；分别用 `unzip` 和“归档实用工具”解压，可执行权限保留、`codesign --verify --strict` 通过。
-- 未执行/限制：未上传到 GitHub Release 再下载验证；应用仍为 ad-hoc 签名、未公证，其他 Mac 首次打开需右键 › 打开（或在“隐私与安全性”中允许）。
+- 未执行/限制：未上传到 GitHub Release 再下载验证；应用仍为 ad-hoc 签名、未公证，其他 Mac 首次打开会被拦截（“Apple 无法验证…”）：先尝试打开一次，再到 系统设置 › 隐私与安全性 › 仍要打开；macOS 15 起右键 › 打开不再绕过。

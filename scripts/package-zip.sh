@@ -30,4 +30,4 @@ codesign --verify --deep --strict "$UNPACKED" || { echo "Unzipped app fails its 
 if unzip -Z "$OUT" | grep -q -E '(__pycache__|\.DS_Store)'; then echo "Archive contains caches or Finder files" >&2; exit 1; fi
 printf 'Packaged: %s (%s)\n' "$OUT" "$(du -h "$OUT" | cut -f1 | tr -d ' ')"
 echo "Unzipped app is executable and its signature is valid."
-echo "Ad-hoc signed, not notarized: on another Mac, open it the first time with right-click › Open."
+echo "Ad-hoc signed, not notarized: on another Mac the first launch is blocked; open it once, then System Settings › Privacy & Security › Open Anyway."
