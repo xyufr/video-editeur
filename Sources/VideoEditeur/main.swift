@@ -72,9 +72,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     }
     @objc func changeInterfaceLanguage(_ sender: NSMenuItem) {
         guard let code=sender.representedObject as? String else { return }
-        UserDefaults.standard.set(code,forKey:InterfaceLanguage.preferenceKey)
-        for item in sender.menu?.items ?? [] { item.state=item === sender ? .on : .off }
-        let alert=NSAlert(); alert.messageText=L("语言设置已保存"); alert.informativeText="语言更改将在下次启动时生效。\nRestart the app to apply the language change."; alert.addButton(withTitle:L("好")); alert.runModal()
+        guard let language=InterfaceLanguage(rawValue:code) else { return }
+        editor.switchInterfaceLanguage(language)
     }
     func application(_ application: NSApplication, open urls: [URL]) {
         guard let url=urls.first else { return }; if window != nil { editor.openProject(url) } else { pendingURL=url }

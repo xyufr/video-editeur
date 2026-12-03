@@ -20,6 +20,8 @@ struct ToolSettings: Codable {
     var model = TranslationModel.codex
     var claude = "/opt/homebrew/bin/claude"
     var claudeModel = ClaudeModel.standard
+    /// Codex model slug; empty passes no `-m`, keeping Codex's own default.
+    var codexModel = ""
     init(ffmpeg: String? = nil, python: String? = nil, codex: String? = nil, skill: String? = nil, model: TranslationModel = .codex, claude: String? = nil, claudeModel: ClaudeModel = .standard) {
         if let ffmpeg { self.ffmpeg=ffmpeg }; if let python { self.python=python }; if let codex { self.codex=codex }
         if let skill { self.skill=skill }; if let claude { self.claude=claude }; self.model=model; self.claudeModel=claudeModel
@@ -34,6 +36,7 @@ struct ToolSettings: Codable {
         model=(try? c.decodeIfPresent(TranslationModel.self,forKey:.model)) ?? .codex
         claude=try c.decodeIfPresent(String.self,forKey:.claude) ?? d.claude
         claudeModel=(try? c.decodeIfPresent(ClaudeModel.self,forKey:.claudeModel)) ?? .standard
+        codexModel=(try? c.decodeIfPresent(String.self,forKey:.codexModel)) ?? ""
     }
     var modelPath: String { model == .codex ? codex : claude }
     static var multilingualSkill: String {
@@ -80,13 +83,14 @@ struct ToolSettings: Codable {
     /// On-screen subtitles need no ffmpeg, Python or Whisper: only the model and SKILL.md when translating.
     func validateRecognition(translate: Bool) throws {
         guard translate else { return }
-        guard FileManager.default.isExecutableFile(atPath:modelPath) else { throw SubtitleError.invalid(L("找不到 {0}：{1}\n请在设置中修正路径", [model.title, modelPath])) }
+        guard FileManager.default.isExecutableFile(atPath:modelPath) else { throw SubtitleError.invalid(L("找不到 {0}：{1}\n请在 AI 账户中修正路径", [model.title, modelPath])) }
         guard FileManager.default.fileExists(atPath:skill+"/SKILL.md") else { throw SubtitleError.invalid(L("Skill 文件缺失：{0}", ["SKILL.md"])) }
     }
     func validate() throws {
-        for (name,path) in [("ffmpeg",ffmpeg),("Python",python),(model.title,modelPath)] {
+        for (name,path) in [("ffmpeg",ffmpeg),("Python",python)] {
             guard FileManager.default.isExecutableFile(atPath:path) else { throw SubtitleError.invalid(L("找不到 {0}：{1}\n请在设置中修正路径", [String(describing: name), String(describing: path)])) }
         }
+        guard FileManager.default.isExecutableFile(atPath:modelPath) else { throw SubtitleError.invalid(L("找不到 {0}：{1}\n请在 AI 账户中修正路径", [model.title, modelPath])) }
         for file in ["SKILL.md","scripts/transcribe_srt.py"] {
             guard FileManager.default.fileExists(atPath:skill+"/"+file) else { throw SubtitleError.invalid(L("Skill 文件缺失：{0}", [String(describing: file)])) }
         }
@@ -264,7 +268,8 @@ final class GenerationJob {
         switch tools.model {
         case .codex:
             let attached=images.flatMap { ["--image",$0.path] }
-            _ = try runner.run(tools.codex,["exec","--skip-git-repo-check","--ephemeral","--sandbox","read-only","--color","never","--output-schema",schemaFile.path,"-o",output.path]+attached+["-"],directory:directory,stdin:prompt,timeout:timeout)
+            let model=tools.codexModel.isEmpty ? [] : ["-m",tools.codexModel]
+            _ = try runner.run(tools.codex,["exec","--skip-git-repo-check","--ephemeral","--sandbox","read-only","--color","never","--output-schema",schemaFile.path,"-o",output.path]+model+attached+["-"],directory:directory,stdin:prompt,timeout:timeout)
         case .claude:
             let raw=directory.appendingPathComponent(output.deletingPathExtension().lastPathComponent+".claude.json")
             // Claude exits non-zero on account errors and reports the reason in its stdout JSON.

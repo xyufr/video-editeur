@@ -41,9 +41,10 @@ final class EditorController: NSViewController, NSTableViewDataSource, NSTableVi
     var observer: Any?
     private var deleteKeyMonitor: Any?
     private var playbackKeyMonitor: Any?
+    private var nudgeKeyMonitor: Any?
     private var blankClickMonitor: Any?
     private var deselectedCueIDs: Set<UUID>?
-    deinit { localLibraryJob?.cancel(); thumbnailJob?.cancel(); if let deleteKeyMonitor { NSEvent.removeMonitor(deleteKeyMonitor) }; if let playbackKeyMonitor { NSEvent.removeMonitor(playbackKeyMonitor) }; if let blankClickMonitor { NSEvent.removeMonitor(blankClickMonitor) } }
+    deinit { localLibraryJob?.cancel(); thumbnailJob?.cancel(); if let deleteKeyMonitor { NSEvent.removeMonitor(deleteKeyMonitor) }; if let playbackKeyMonitor { NSEvent.removeMonitor(playbackKeyMonitor) }; if let blankClickMonitor { NSEvent.removeMonitor(blankClickMonitor) }; if let nudgeKeyMonitor { NSEvent.removeMonitor(nudgeKeyMonitor) } }
     var generation: GenerationJob?
     var retryDirectory: URL?
     var subtitleFileRetryDirectory: URL?
@@ -77,6 +78,8 @@ final class EditorController: NSViewController, NSTableViewDataSource, NSTableVi
     /// Panel visibility (media, timeline, inspector); not shown, driven by the panel buttons and the Appearance menu.
     let panelToggles=NSSegmentedControl(labels:[L("素材"), L("时间轴"), L("字幕属性")],trackingMode:.selectAny,target:nil,action:nil)
     let mediaTab=PanelTab(), inspectorTab=PanelTab()
+    /// Constraints whose constant depends on the interface language: (constraint, Chinese, English).
+    var languageWidths: [(NSLayoutConstraint,CGFloat,CGFloat)]=[]
     private let panelKeys=["editor.showMedia", "editor.showTimeline", "editor.showInspector"]
     let inspectorScroll=AutoHidingScrollView(), inspector=NSStackView()
     let alignmentChoice=NSSegmentedControl(labels:[L("左"), L("中"), L("右")],trackingMode:.selectOne,target:nil,action:nil)
@@ -129,6 +132,8 @@ final class EditorController: NSViewController, NSTableViewDataSource, NSTableVi
     var syncingSelection=false
     var preferredLanguage: Language = .zh
     var styleDragOriginal: Project?
+    /// The subtitle being moved with arrow keys (its undo step is committed on key up).
+    var nudgingID: UUID?
     override var undoManager: UndoManager? { history }
     override func loadView() { view=root; root.frame=NSRect(x:0,y:0,width:1440,height:900); setup() }
     /// Layer colours are resolved once, so they are reassigned on every theme switch; drawn views
@@ -359,6 +364,18 @@ final class EditorController: NSViewController, NSTableViewDataSource, NSTableVi
             if !event.isARepeat { self.togglePlay() }
             return nil
         }
+        // Arrow keys move the selected subtitle; holding a key is one undo step, committed when it is released.
+        nudgeKeyMonitor=NSEvent.addLocalMonitorForEvents(matching:[.keyDown,.keyUp]) { [weak self] event in
+            guard let self,let window=self.view.window,event.window === window,window.isKeyWindow,window.attachedSheet == nil,NSApp.modalWindow == nil,
+                  let direction=SubtitleNudge.direction(keyCode:event.keyCode) else { return event }
+            if event.type == .keyUp { if self.nudgingID != nil { self.finishNudge() }; return event }
+            guard event.modifierFlags.intersection([.command,.control,.option]).isEmpty,
+                  !(window.firstResponder is NSText),!(window.firstResponder is NSTableView),
+                  !self.busy,self.selectedClip == nil,self.selectedMusic == nil,!self.overlay.eraseMode,
+                  let id=self.selected else { return event }
+            self.nudgeSubtitle(id,direction,coarse:event.modifierFlags.contains(.shift))
+            return nil
+        }
         NSColorPanel.shared.showsAlpha=true
         // Every launch starts with the fresh Project initialized by this controller.
         languageChoice.selectedSegment=0
@@ -488,9 +505,12 @@ final class EditorController: NSViewController, NSTableViewDataSource, NSTableVi
             let row=NSView(); let l=label(name,size:12,color:muted)
             l.translatesAutoresizingMaskIntoConstraints=false; control.translatesAutoresizingMaskIntoConstraints=false
             row.addSubview(l); row.addSubview(control); add(row,height:30)
+            let labelWidth=l.widthAnchor.constraint(equalToConstant:InterfaceLanguage.current == .en ? 84 : 68)
+            let controlLeading=control.leadingAnchor.constraint(equalTo:row.leadingAnchor,constant:InterfaceLanguage.current == .en ? 90 : 75)
+            languageWidths += [(labelWidth,68,84),(controlLeading,75,90)]
             NSLayoutConstraint.activate([
-                l.leadingAnchor.constraint(equalTo:row.leadingAnchor), l.widthAnchor.constraint(equalToConstant:InterfaceLanguage.current == .en ? 84 : 68), l.centerYAnchor.constraint(equalTo:row.centerYAnchor),
-                control.leadingAnchor.constraint(equalTo:row.leadingAnchor,constant:InterfaceLanguage.current == .en ? 90 : 75), control.trailingAnchor.constraint(equalTo:row.trailingAnchor),
+                l.leadingAnchor.constraint(equalTo:row.leadingAnchor), labelWidth, l.centerYAnchor.constraint(equalTo:row.centerYAnchor),
+                controlLeading, control.trailingAnchor.constraint(equalTo:row.trailingAnchor),
                 control.centerYAnchor.constraint(equalTo:row.centerYAnchor), control.heightAnchor.constraint(equalToConstant:28)
             ])
             control.target=self; control.action=#selector(inspectorChanged(_:))
@@ -804,6 +824,23 @@ final class EditorController: NSViewController, NSTableViewDataSource, NSTableVi
             next.applyStyle(style,for:cue)
         }
         commit(next,name:L("编辑字幕属性")); refreshInspector()
+    }
+    /// Moves the selected subtitle one picture pixel (ten with Shift); the style applies to its language or text track.
+    func nudgeSubtitle(_ id: UUID,_ direction: SubtitleNudge.Direction, coarse: Bool) {
+        guard let cue=project.cues.first(where:{$0.id == id}) else { return }
+        guard !project.isLocked(cue) else { statusLabel.stringValue=L("字幕轨道已锁定，请先解锁"); return }
+        if nudgingID != id { if nudgingID != nil { finishNudge() }; pauseForEditing(); styleDragOriginal=project; nudgingID=id }
+        let size=overlay.videoSize
+        let style=SubtitleNudge.moved(project.style(for:cue),direction,pictureWidth:Double(size.width),pictureHeight:Double(size.height),coarse:coarse)
+        previewTrackStyle(id:id,style:style,finished:false)
+        statusLabel.stringValue=L("字幕位置 X {0}% · Y {1}%（方向键移动，Shift 加大步长）",[String(format:"%.1f",style.x*100),String(format:"%.1f",style.y*100)])
+    }
+    func finishNudge() {
+        let id=nudgingID; nudgingID=nil
+        guard let id,let original=styleDragOriginal,let cue=project.cues.first(where:{$0.id == id}) else { styleDragOriginal=nil; return }
+        let style=project.style(for:cue)
+        if style == original.cues.first(where:{$0.id == id}).map({ original.style(for:$0) }) { project=original; styleDragOriginal=nil; return }
+        previewTrackStyle(id:id,style:style,finished:true)
     }
     func previewTrackStyle(id: UUID, style: SubtitleStyle, finished: Bool) {
         guard !busy,let original=styleDragOriginal,let cue=original.cues.first(where:{$0.id == id}) else { return }
@@ -1294,35 +1331,17 @@ final class EditorController: NSViewController, NSTableViewDataSource, NSTableVi
     }
     @objc func showSettings() {
         let alert=NSAlert(); alert.messageText=L("本机工具设置"); alert.informativeText=L("复用本机 Codex 或 Claude 登录。转写在本机进行，字幕文本发送到所选模型翻译，两者都使用 Skill 目录中的 SubtitleSkill；首次转写可能下载模型。")
-        let box=NSView(frame:NSRect(x:0,y:0,width:530,height:365)); let settings=ToolSettings.current
+        let box=NSView(frame:NSRect(x:0,y:0,width:530,height:317)); let settings=ToolSettings.current
         let languageTitle=label(L("界面语言"),size:12); languageTitle.frame=NSRect(x:0,y:244,width:150,height:24); box.addSubview(languageTitle)
         let language=NSPopUpButton(frame:NSRect(x:155,y:242,width:230,height:28)); language.addItems(withTitles:["中文", "English"])
         language.selectItem(at:InterfaceLanguage.preferred == .zh ? 0 : 1); box.addSubview(language)
-        let languageHint=label(L("语言更改将在下次启动时生效。"),size:11,color:muted); languageHint.frame=NSRect(x:0,y:216,width:530,height:20); box.addSubview(languageHint)
         var fields: [NSTextField]=[]
-        for (i,pair) in [("ffmpeg",settings.ffmpeg),("Python",settings.python),(L("模型"),settings.modelPath),(L("Skill 目录"),settings.skill)].enumerated() {
+        for (i,pair) in [("ffmpeg",settings.ffmpeg),("Python",settings.python),(L("Skill 目录"),settings.skill)].enumerated() {
             let y=170-i*48, l=label(pair.0,size:11,color:muted); l.frame=NSRect(x:0,y:y+25,width:520,height:17); box.addSubview(l)
             let f=NSTextField(string:pair.1); f.frame=NSRect(x:0,y:y,width:525,height:24); box.addSubview(f); fields.append(f)
         }
-        // One path field follows the selected model; each model keeps its own path.
-        var modelPaths: [TranslationModel:String]=[.codex:settings.codex,.claude:settings.claude], selectedModel=settings.model
-        let modelFieldIndex=2
-        let claudeModelChoice=NSPopUpButton(frame:NSRect(x:275,y:170-modelFieldIndex*48+24,width:120,height:24),pullsDown:false)
-        claudeModelChoice.addItems(withTitles:ClaudeModel.allCases.map(\.title)); claudeModelChoice.controlSize = .small
-        claudeModelChoice.setAccessibilityLabel(L("Claude 型号")); claudeModelChoice.toolTip=L("默认使用 Claude 命令行当前的默认模型")
-        claudeModelChoice.selectItem(at:ClaudeModel.allCases.firstIndex(of:settings.claudeModel) ?? 0); claudeModelChoice.isHidden = settings.model != .claude
-        box.addSubview(claudeModelChoice)
-        let modelChoice=ActionPopUp(frame:NSRect(x:405,y:170-modelFieldIndex*48+24,width:120,height:24),items:TranslationModel.allCases.map(\.title)) {}
-        modelChoice.controlSize = .small; modelChoice.setAccessibilityLabel(L("模型")); modelChoice.selectItem(at:TranslationModel.allCases.firstIndex(of:settings.model) ?? 0)
-        modelChoice.actionBlock={ [weak modelChoice] in
-            guard let modelChoice else { return }
-            modelPaths[selectedModel]=fields[modelFieldIndex].stringValue
-            selectedModel=TranslationModel.allCases[max(0,modelChoice.indexOfSelectedItem)]
-            fields[modelFieldIndex].stringValue=modelPaths[selectedModel] ?? ""
-            claudeModelChoice.isHidden = selectedModel != .claude
-        }
-        box.addSubview(modelChoice)
-        for subview in box.subviews { subview.frame.origin.y += 85 }
+        // The translation model, its path and the Claude model are chosen in AI Account.
+        for subview in box.subviews { subview.frame.origin.y += 37 }
         var localDirectory=UserDefaults.standard.string(forKey:"editor.localLibraryDirectory")
         let directoryLabel=label(L("本地素材库（递归扫描视频）"),size:11,color:muted)
         directoryLabel.frame=NSRect(x:0,y:57,width:530,height:20); box.addSubview(directoryLabel)
@@ -1337,11 +1356,9 @@ final class EditorController: NSViewController, NSTableViewDataSource, NSTableVi
         if alert.runModal() == .alertFirstButtonReturn {
             if let localDirectory { UserDefaults.standard.set(localDirectory,forKey:"editor.localLibraryDirectory"); reloadLocalLibrary() }
             let chosen: InterfaceLanguage=language.indexOfSelectedItem == 0 ? .zh : .en
-            UserDefaults.standard.set(chosen.rawValue,forKey:InterfaceLanguage.preferenceKey)
-            if chosen != InterfaceLanguage.current { statusLabel.stringValue=L("语言更改将在下次启动时生效。") }
-            modelPaths[selectedModel]=fields[2].stringValue
-            var s=settings; s.ffmpeg=fields[0].stringValue; s.python=fields[1].stringValue; s.model=selectedModel; s.codex=modelPaths[.codex] ?? s.codex; s.claude=modelPaths[.claude] ?? s.claude; s.claudeModel=ClaudeModel.allCases[max(0,claudeModelChoice.indexOfSelectedItem)]; s.skill=fields[3].stringValue; ToolSettings.current=s
-            do { try s.validate(); statusLabel.stringValue=chosen != InterfaceLanguage.current ? L("语言更改将在下次启动时生效。") : L("工具路径检查通过") } catch { showError(error) }
+            var s=ToolSettings.current; s.ffmpeg=fields[0].stringValue; s.python=fields[1].stringValue; s.skill=fields[2].stringValue; ToolSettings.current=s
+            do { try s.validate(); statusLabel.stringValue=L("工具路径检查通过") } catch { showError(error) }
+            if chosen != InterfaceLanguage.current { switchInterfaceLanguage(chosen) }
         }
     }
     @objc func undoAction() { guard !busy else { return }; history.undo() }

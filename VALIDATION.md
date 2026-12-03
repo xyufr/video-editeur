@@ -879,3 +879,27 @@ Release 构建通过，65/65 核心检查通过；包含译文占位符一致性
   - `dist/VideoEditeur.app/Contents/MacOS/VideoEditeur --check-ai-tools`（临时 ffmpeg/AppKit 夹具）：MCP 通信、LUT 渲染（Δ74.8 / 50% Δ37.7 / 单位 cube Δ0.24）、2×/0.5×/英雄时刻曲线变速（映射帧 Δ0.0）、AI Vision 9 帧缓存与质量/美感评分、高光剪辑与节拍对齐、音乐波形（300 峰值）、120.1 BPM 节拍检测与自动卡点全部通过。
   - `dist/VideoEditeur.app/Contents/MacOS/VideoEditeur --smoke-ocr`（4 s 双语字幕测试夹具，`bottom40 fr`）：识别出 `Bonjour Paris` 与 `Merci beaucoup` 两条字幕，耗时 0.7 s。
 - 未执行/限制：媒体、Vision 与打包检查需系统 VideoToolbox / Vision / CoreGraphics 服务而在非沙箱会话运行；未在真实窗口中对长视频（数十分钟/4K）做交互体感与内存曲线实测，未运行消耗额度的 `--smoke-generate`。
+
+## 2026-12-03 · 切换界面语言无需重启
+
+- 修改：`InterfaceLanguage.current` 可在运行中切换（`select`）；`UILocalization.counterpart` 双向查找界面文案；新增 `LiveLanguage.swift`，切换时遍历所有窗口与菜单，替换按钮、标签、占位符、提示、分段、弹出菜单、表头等已知界面文案（可编辑文本和用户内容不变），更新随语言变化的宽度（属性面板行、时间轴表头、窗口最小宽度、按钮字号），再刷新列表、属性、播放状态和时间轴。应用菜单「界面语言」与设置中的选择立即生效，不再提示重启。
+- 已执行：`./scripts/check.sh` 154/154（新增双向映射检查）；`./scripts/build-app.sh` 通过；临时离屏检查（钩子已移除，测试域设置已恢复）中文 → English → 中文：顶部按钮、面板标题、属性面板、时间轴、空预览、状态栏和菜单标题均切换，切回中文后布局与原来一致。
+- 未执行/限制：未在真实窗口中通过菜单切换；切换时未加入视图层级的视图（如未打开的对话框，下次打开时按新语言创建）不受影响；由参数拼接、且不由刷新重新生成的文案（如上一条状态消息）保持原语言直到下次更新。
+
+## 2026-12-03 · 模型设置移到 AI 账户
+
+- 修改：齿轮设置删除 “模型” 行（Codex/Claude 选择、路径、Claude 型号），只保留界面语言、ffmpeg、Python、Skill 目录和本地素材库；**AI 账户** 对话框新增 “命令行路径”（随所选模型切换，各自保存）与 “Claude 型号”（选 Claude 时显示），完成或登录时保存。模型路径错误提示改为 “请在 AI 账户中修正路径”；修改路径后完成会在后台重新检查登录状态。
+- 已执行：`./scripts/check.sh` 154/154；`./scripts/build-app.sh` 通过；临时离屏截图（钩子已移除，以取消关闭，未保存设置）：中文设置对话框、中文 Codex 与英文 Claude 的 AI 账户对话框布局正确。
+- 未执行/限制：未在真实窗口中修改路径并保存；未实际运行登录。
+
+## 2026-12-03 · Codex 型号列表
+
+- 修改：AI 账户选 Codex 时显示 “Codex 型号”：第一项 “默认”（不传 `-m`，沿用 Codex 自己的默认模型），其余由本机 `codex debug models` 读取（只取 `visibility` 为 list 的模型，按 priority 排序，`SubtitleCore/ModelCatalog.swift`）；已保存但不再列出的型号保留。`ToolSettings.codexModel`（可选解码，旧设置为默认），翻译与 AI 调用 `codex exec` 时非默认才加 `-m`。`--check-multilingual` 的生成对话框检查改为临时切到语音模式并恢复用户保存的字幕来源（此前用户选了文字识别时该检查会因 SRT 选项隐藏而失败）。
+- 已执行：`./scripts/check.sh` 155/155（新增目录解析检查）；`./scripts/build-app.sh` 通过；`--smoke-services` 12 项通过；`--check-multilingual` 通过（假 codex：默认不传 `-m`，选定型号传 `-m gpt-test`；旧设置 codexModel 为空），运行后用户的字幕来源设置保持不变；临时离屏截图（钩子已移除）：本机 Codex 0.171 列出 8 个型号，菜单首项 “默认” 且默认选中。
+- 未执行/限制：未用真实 Codex 以选定型号实际翻译；未在真实窗口中保存型号。
+
+## 2026-12-03 · 方向键移动字幕位置
+
+- 修改：选中字幕时，方向键按画面 1 像素（Shift 10 像素）移动位置（`SubtitleCore/SubtitleNudge.swift`，y 向上，限制在画面内），与拖动相同按语言/文字轨道应用；按住期间实时预览，松开按键提交为一步撤销，状态栏显示 X/Y 百分比。文本输入、字幕列表、弹窗、选中视频片段/音乐或区域去字时不截获方向键；锁定行提示解锁。
+- 已执行：`./scripts/check.sh` 156/156（新增步长、方向和边界检查）；`./scripts/build-app.sh` 通过；临时进程（钩子已移除）调用编辑器移动路径：右移 3 次 + Shift 上移 1 次得到 +3 px / +10 px，同语言其他字幕一起移动、中文不变，只产生一步撤销，撤销恢复原位置。
+- 未执行/限制：未在真实窗口中按实际键盘事件验证事件监听（离屏窗口不是 key window）；未检查长按时的重复速率体验。

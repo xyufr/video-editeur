@@ -4,12 +4,31 @@ import Foundation
 public enum InterfaceLanguage: String, CaseIterable { case zh, en
     public static let preferenceKey="editor.interfaceLanguage"
     public static var preferred: InterfaceLanguage { InterfaceLanguage(rawValue:UserDefaults.standard.string(forKey:preferenceKey) ?? "") ?? .zh }
-    public static let current=preferred
+    /// The language the interface is showing; `select` switches it while the app runs.
+    public private(set) static var current=preferred
+    public static func select(_ language: InterfaceLanguage) {
+        UserDefaults.standard.set(language.rawValue,forKey:preferenceKey); current=language
+    }
 }
 public func L(_ key: String, _ arguments: [String] = []) -> String {
     return UILocalization.text(key,arguments:arguments,language:InterfaceLanguage.current)
 }
 public enum UILocalization {
+    /// A UI string shown in one language, given in `language`; nil when `text` is not a known interface string
+    /// (user text, file names, numbers), so it is left as it is.
+    public static func counterpart(_ text: String, in language: InterfaceLanguage) -> String? {
+        guard !text.isEmpty else { return nil }
+        switch language {
+        case .en: return english[text]
+        case .zh: return chinese[text]
+        }
+    }
+    /// English → Chinese key. Where two keys share an English text the first in the table wins.
+    static let chinese: [String:String] = {
+        var map: [String:String]=[:]
+        for (key,value) in english where map[value] == nil || key < map[value]! { map[value]=key }
+        return map
+    }()
     public static func text(_ key: String, arguments: [String] = [], language: InterfaceLanguage) -> String {
         let template=language == .en ? (english[key] ?? key) : key
         // Match only the template, never tokens that happen to occur in user data.
@@ -184,7 +203,7 @@ public enum UILocalization {
         "{0} 已登录，可以重试": "{0} is signed in; you can retry",
         "AI 账户": "AI Account",
         "字幕翻译和 AI 剪辑都使用这里选择的账户。": "Subtitle translation and AI editing both use the account chosen here.",
-        "找不到 {0}，请在设置中修正路径": "{0} not found; fix its path in Settings",
+        "找不到 {0}，请在 AI 账户中修正路径": "{0} not found; fix its path in AI Account",
         "完成": "Done",
         "登录": "Sign In",
         "重新登录": "Sign In Again",
@@ -458,6 +477,9 @@ public enum UILocalization {
         "裁黑边 %（上 下 左 右）": "Crop % (T B L R)",
         "画布（整个工程）": "Canvas (whole project)",
         "Claude 型号": "Claude model",
+        "Codex 型号": "Codex model",
+        "字幕位置 X {0}% · Y {1}%（方向键移动，Shift 加大步长）": "Subtitle position X {0}% · Y {1}% (arrow keys move it, Shift for larger steps)",
+        "默认使用 Codex 当前的默认模型（~/.codex/config.toml）": "Default uses Codex's current default model (~/.codex/config.toml)",
         "默认": "Default",
         "默认使用 Claude 命令行当前的默认模型": "Default uses the Claude CLI's current default model",
         "Claude 翻译失败：{0}{1}\n日志：{2}": "Claude translation failed: {0}{1}\nLog: {2}",
@@ -672,8 +694,7 @@ public enum UILocalization {
         "森林": "Mystical Forest",
         "辣椒红": "Spicy Red",
         "石板": "Cool Slate",
-        "语言更改将在下次启动时生效。": "The language change takes effect next time you start the app.",
-        "语言设置已保存": "Language preference saved",
+        "界面语言已切换": "Interface language changed",
         "好": "OK",
         "SRT 包含重叠、空文本或无效时段": "SRT contains overlapping, empty or invalid intervals",
         "SRT 时间格式错误": "Invalid SRT time format",
@@ -696,6 +717,8 @@ public enum UILocalization {
         "当前位置已有字幕，请移动播放头或调整字幕时间": "There is already a subtitle here. Move the playhead or adjust its time.",
         "当前位置没有可用时间区间": "No available time interval at this position",
         "找不到 {0}：{1}\n请在设置中修正路径": "Cannot find {0}: {1}\nCorrect the path in Settings",
+        "找不到 {0}：{1}\n请在 AI 账户中修正路径": "Cannot find {0}: {1}\nCorrect the path in AI Account",
+        "命令行路径": "Command-line path",
         "提取音频 · 16 kHz": "Extracting audio · 16 kHz",
         "播放位置已在视频末尾": "The playhead is already at the end",
         "文字轨道 ID 无效": "Invalid text track ID",

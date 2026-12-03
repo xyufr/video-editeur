@@ -355,6 +355,34 @@ check("Every English translation preserves placeholder indices") {
     func tokens(_ s:String)->Set<String> { let ns=s as NSString; return Set(regex.matches(in:s,range:NSRange(location:0,length:ns.length)).map{ns.substring(with:$0.range)}) }
     return UILocalization.english.allSatisfy { tokens($0.key) == tokens($0.value) && !$0.value.isEmpty }
 }
+check("Live language switch maps UI strings both ways and leaves user text alone") {
+    // Every English text maps back to a Chinese key that renders to that same English text.
+    let roundTrip=UILocalization.english.values.allSatisfy { en in
+        UILocalization.counterpart(en,in:.zh).map { UILocalization.english[$0] == en } ?? false
+    }
+    return roundTrip
+        && UILocalization.counterpart("导出",in:.en) == "Export" && UILocalization.counterpart("Export",in:.zh) == "导出"
+        && UILocalization.counterpart("巴黎 vacances.mp4",in:.en) == nil && UILocalization.counterpart("Bonjour à tous",in:.zh) == nil
+        && UILocalization.counterpart("",in:.en) == nil
+}
+check("Codex model catalog lists picker models by priority and keeps a saved model") {
+    let json=#"log line\n{"models":[{"slug":"b","display_name":"B","visibility":"list","priority":2},{"slug":"hidden","visibility":"hide","priority":0},{"slug":"a","display_name":"A","visibility":"list","priority":1},{"slug":"a","display_name":"A again","visibility":"list","priority":3},{"slug":"c","priority":5}]}"#
+    let catalog=CodexCatalog.parse(Data(json.utf8))
+    let menu=CodexCatalog.menu(catalog,saved:"old-model")
+    return catalog.map(\.slug) == ["a","b","c"] && catalog.first?.name == "A" && catalog.last?.name == "c"
+        && menu.map(\.slug) == ["","a","b","c","old-model"] && CodexCatalog.menu(catalog,saved:"b").map(\.slug) == ["","a","b","c"]
+        && CodexCatalog.parse(Data("not json".utf8)).isEmpty
+}
+check("Arrow-key nudge moves one picture pixel, ten with Shift, y upwards, inside the picture") {
+    var style=SubtitleStyle(); style.x=0.5; style.y=0.17
+    let right=SubtitleNudge.moved(style,.right,pictureWidth:1920,pictureHeight:1080,coarse:false)
+    let up=SubtitleNudge.moved(style,.up,pictureWidth:1920,pictureHeight:1080,coarse:true)
+    var edge=style; edge.x=0; edge.y=1
+    let clamped=SubtitleNudge.moved(SubtitleNudge.moved(edge,.left,pictureWidth:1920,pictureHeight:1080,coarse:true),.up,pictureWidth:1920,pictureHeight:1080,coarse:true)
+    return abs(right.x-(0.5+1.0/1920)) < 1e-12 && right.y == style.y && abs(up.y-(0.17+10.0/1080)) < 1e-12 && up.x == style.x
+        && clamped.x == 0 && clamped.y == 1 && right.size == style.size
+        && SubtitleNudge.direction(keyCode:123) == .left && SubtitleNudge.direction(keyCode:126) == .up && SubtitleNudge.direction(keyCode:49) == nil
+}
 check("Background music and original-audio mute persist") {
     var q=Project(); q.duration=2000; var m=BackgroundMusic(path:"中文 音乐.mp3",duration:4000); m.start=500; m.sourceStart=100; m.sourceEnd=1600; m.volume=0.4
     q.backgroundMusic=[m]; q.muteVideoAudio=true; try q.validate()

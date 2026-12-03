@@ -63,7 +63,7 @@ enum HighlightMaker {
         let ordered=project.placements.compactMap { p in found[p.clip.id].map { (p.clip,$0) } }
         var picks: [HighlightCandidate]=[],rejected=0,confirmedBy: TranslationModel?
         if options.confirm {
-            guard FileManager.default.isExecutableFile(atPath:tools.modelPath) else { throw SubtitleError.invalid(L("找不到 {0}：{1}\n请在设置中修正路径",[tools.model.title,tools.modelPath])) }
+            guard FileManager.default.isExecutableFile(atPath:tools.modelPath) else { throw SubtitleError.invalid(L("找不到 {0}：{1}\n请在 AI 账户中修正路径",[tools.model.title,tools.modelPath])) }
             let directory=supportDirectory.appendingPathComponent("highlights/"+UUID().uuidString)
             try FileManager.default.createDirectory(at:directory,withIntermediateDirectories:true)
             var succeeded=false

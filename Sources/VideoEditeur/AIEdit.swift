@@ -88,7 +88,7 @@ extension EditorController {
         guard !request.isEmpty else { return }
         UserDefaults.standard.set(request,forKey:AIEdit.promptKey)
         guard FileManager.default.isExecutableFile(atPath:tools.modelPath) else {
-            showError(SubtitleError.invalid(L("找不到 {0}：{1}\n请在设置中修正路径",[tools.model.title,tools.modelPath]))); return
+            showError(SubtitleError.invalid(L("找不到 {0}：{1}\n请在 AI 账户中修正路径",[tools.model.title,tools.modelPath]))); return
         }
         let playhead=current
         let resolved=request.replacingOccurrences(of:"@播放头",with:"the playhead (\(playhead) ms)").replacingOccurrences(of:"@playhead",with:"the playhead (\(playhead) ms)")

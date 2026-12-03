@@ -36,7 +36,7 @@ enum ModelAccount {
     static func status(_ model: TranslationModel,_ tools: ToolSettings) -> Status {
         let path=path(model,tools)
         guard FileManager.default.isExecutableFile(atPath:path) else {
-            return Status(model:model,path:path,signedIn:nil,detail:L("找不到 {0}：{1}\n请在设置中修正路径",[model.title,path]))
+            return Status(model:model,path:path,signedIn:nil,detail:L("找不到 {0}：{1}\n请在 AI 账户中修正路径",[model.title,path]))
         }
         switch model {
         case .claude:
@@ -57,10 +57,16 @@ enum ModelAccount {
         }
     }
 
+    /// Models the installed Codex offers (`codex debug models`); empty when it cannot be read.
+    static func codexModels(_ tools: ToolSettings) -> [CodexModelChoice] {
+        guard FileManager.default.isExecutableFile(atPath:tools.codex), let (code,text)=run(tools.codex,["debug","models"]), code == 0 else { return [] }
+        return CodexCatalog.parse(Data(text.utf8))
+    }
+
     /// Opens Terminal running the tool's own sign-in command.
     static func openSignIn(_ model: TranslationModel,_ tools: ToolSettings) throws {
         let path=path(model,tools)
-        guard FileManager.default.isExecutableFile(atPath:path) else { throw SubtitleError.invalid(L("找不到 {0}：{1}\n请在设置中修正路径",[model.title,path])) }
+        guard FileManager.default.isExecutableFile(atPath:path) else { throw SubtitleError.invalid(L("找不到 {0}：{1}\n请在 AI 账户中修正路径",[model.title,path])) }
         func quoted(_ s: String) -> String { "'"+s.replacingOccurrences(of:"'",with:"'\\''")+"'" }
         let command=model == .claude ? quoted(path)+" auth login" : quoted(path)+" login"
         let script="""
@@ -102,15 +108,16 @@ extension EditorController {
         let tools=ToolSettings.current
         DispatchQueue.global(qos:.userInitiated).async {
             let statuses=[TranslationModel.claude,.codex].map { ModelAccount.status($0,tools) }
-            DispatchQueue.main.async { [weak self] in self?.presentAccounts(statuses,tools:tools) }
+            let codexModels=ModelAccount.codexModels(tools)
+            DispatchQueue.main.async { [weak self] in self?.presentAccounts(statuses,tools:tools,codexModels:codexModels) }
         }
     }
     /// One AI account for translation and AI editing: pick Claude or Codex, see whether it is signed in, sign in.
-    func presentAccounts(_ statuses: [ModelAccount.Status],tools: ToolSettings) {
+    func presentAccounts(_ statuses: [ModelAccount.Status],tools: ToolSettings,codexModels: [CodexModelChoice]=[]) {
         statusLabel.stringValue=""
         let models=statuses.map(\.model)
         func summary(_ s: ModelAccount.Status) -> String {
-            guard let signedIn=s.signedIn else { return L("找不到 {0}，请在设置中修正路径",[s.model.title]) }
+            guard let signedIn=s.signedIn else { return L("找不到 {0}，请在 AI 账户中修正路径",[s.model.title]) }
             return signedIn ? L("已登录")+(s.detail.isEmpty ? "" : " · "+s.detail) : L("未登录")
         }
         let alert=NSAlert(); alert.messageText=L("AI 账户")
@@ -118,27 +125,61 @@ extension EditorController {
         alert.addButton(withTitle:L("完成"))
         let loginButton=alert.addButton(withTitle:L("登录"))
         alert.addButton(withTitle:L("取消")).keyEquivalent="\u{1b}"
-        let box=NSView(frame:NSRect(x:0,y:0,width:300,height:54))
-        let state=label("",size:12); state.frame=NSRect(x:0,y:0,width:300,height:20); state.lineBreakMode = .byTruncatingTail
+        let box=NSView(frame:NSRect(x:0,y:0,width:300,height:136))
+        let state=label("",size:12); state.frame=NSRect(x:0,y:84,width:300,height:20); state.lineBreakMode = .byTruncatingTail
+        // Each model keeps its own command-line path; the field follows the selected model.
+        var paths: [TranslationModel:String]=[.codex:tools.codex,.claude:tools.claude]
+        let pathTitle=label(L("命令行路径"),size:11,color:muted); pathTitle.frame=NSRect(x:0,y:58,width:300,height:17)
+        let pathField=NSTextField(string:""); pathField.frame=NSRect(x:0,y:32,width:300,height:24); pathField.lineBreakMode = .byTruncatingHead
+        pathField.setAccessibilityLabel(L("命令行路径"))
+        let claudeTitle=label(L("Claude 型号"),size:11,color:muted); claudeTitle.frame=NSRect(x:0,y:4,width:100,height:17)
+        let claudeModel=NSPopUpButton(frame:NSRect(x:105,y:0,width:195,height:26),pullsDown:false)
+        claudeModel.addItems(withTitles:ClaudeModel.allCases.map(\.title)); claudeModel.setAccessibilityLabel(L("Claude 型号"))
+        claudeModel.toolTip=L("默认使用 Claude 命令行当前的默认模型")
+        claudeModel.selectItem(at:ClaudeModel.allCases.firstIndex(of:tools.claudeModel) ?? 0)
+        // Codex: "Default" (no -m, Codex's own default) first, then the models the installed Codex lists.
+        let codexChoices=CodexCatalog.menu(codexModels,saved:tools.codexModel)
+        let codexTitle=label(L("Codex 型号"),size:11,color:muted); codexTitle.frame=claudeTitle.frame
+        let codexModel=NSPopUpButton(frame:claudeModel.frame,pullsDown:false)
+        codexModel.addItems(withTitles:codexChoices.map { $0.slug.isEmpty ? L("默认") : $0.name }); codexModel.setAccessibilityLabel(L("Codex 型号"))
+        codexModel.toolTip=L("默认使用 Codex 当前的默认模型（~/.codex/config.toml）")
+        codexModel.selectItem(at:codexChoices.firstIndex { $0.slug == tools.codexModel } ?? 0)
         var selected=max(0,models.firstIndex(of:tools.model) ?? 0)
         func update() {
             let s=statuses[selected]; state.stringValue=summary(s); state.toolTip=summary(s)
             loginButton.title=s.signedIn == true ? L("重新登录") : L("登录")
-            loginButton.isEnabled=FileManager.default.isExecutableFile(atPath:s.path)
+            pathField.stringValue=paths[s.model] ?? ""
+            claudeTitle.isHidden = s.model != .claude; claudeModel.isHidden = s.model != .claude
+            codexTitle.isHidden = s.model != .codex; codexModel.isHidden = s.model != .codex
         }
-        let choice=ActionPopUp(frame:NSRect(x:0,y:26,width:300,height:26),items:models.map(\.title)) {}
-        choice.actionBlock={ [weak choice] in selected=max(0,choice?.indexOfSelectedItem ?? 0); update() }
+        let choice=ActionPopUp(frame:NSRect(x:0,y:108,width:300,height:26),items:models.map(\.title)) {}
+        choice.actionBlock={ [weak choice] in
+            paths[models[selected]]=pathField.stringValue
+            selected=max(0,choice?.indexOfSelectedItem ?? 0); update()
+        }
         choice.selectItem(at:selected); choice.setAccessibilityLabel(L("AI 账户"))
-        box.addSubview(choice); box.addSubview(state); alert.accessoryView=box
+        for v in [choice,state,pathTitle,pathField,claudeTitle,claudeModel,codexTitle,codexModel] as [NSView] { box.addSubview(v) }
+        alert.accessoryView=box
         update()
         let response=alert.runModal()
         guard response != .alertThirdButtonReturn else { return }
         let model=models[selected]
-        if model != tools.model { var next=ToolSettings.current; next.model=model; ToolSettings.current=next }
-        if response == .alertSecondButtonReturn { signIn(model,wasSignedIn:statuses[selected].signedIn == true) }
-        else { statusLabel.stringValue=L("AI 账户：{0} · {1}",[model.title,summary(statuses[selected])]) }
+        paths[model]=pathField.stringValue.trimmingCharacters(in:.whitespacesAndNewlines)
+        var next=ToolSettings.current
+        next.model=model; next.codex=paths[.codex] ?? next.codex; next.claude=paths[.claude] ?? next.claude
+        next.claudeModel=ClaudeModel.allCases[max(0,claudeModel.indexOfSelectedItem)]
+        next.codexModel=codexChoices[max(0,codexModel.indexOfSelectedItem)].slug
+        ToolSettings.current=next
+        if response == .alertSecondButtonReturn { signIn(model,tools:next,wasSignedIn:statuses[selected].signedIn == true) }
+        else if ModelAccount.path(model,next) == statuses[selected].path { statusLabel.stringValue=L("AI 账户：{0} · {1}",[model.title,summary(statuses[selected])]) }
+        else {
+            // A new path: check it again in the background.
+            DispatchQueue.global(qos:.userInitiated).async {
+                let status=ModelAccount.status(model,next)
+                DispatchQueue.main.async { [weak self] in self?.statusLabel.stringValue=L("AI 账户：{0} · {1}",[model.title,summary(status)]) }
+            }
+        }
     }
-    /// Opens the sign-in in Terminal and watches for it to finish (up to 10 minutes).
     func signIn(_ model: TranslationModel,tools: ToolSettings=ToolSettings.current,wasSignedIn: Bool=false) {
         do { try ModelAccount.openSignIn(model,tools) } catch { showError(error); return }
         let watch=UUID(); signInWatch=watch

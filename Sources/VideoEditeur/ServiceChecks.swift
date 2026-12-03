@@ -630,6 +630,7 @@ func runMultilingualChecks() throws {
     data=json.loads(prompt.split('BEGIN_SUBTITLE_DATA\n')[1].split('\nEND_SUBTITLE_DATA')[0])
     text={'zh':'你好','en':'Hello!','fr':'Bonjour !'}[language]
     Path(sys.argv[sys.argv.index('-o')+1]).write_text(json.dumps({'translations':[{'id':x['id'],'text':text} for x in data]}))
+    Path('codex-model.txt').write_text(sys.argv[sys.argv.index('-m')+1] if '-m' in sys.argv else '')
     """#
     try translator.write(to:codex,atomically:true,encoding:.utf8)
     try FileManager.default.setAttributes([.posixPermissions:0o755],ofItemAtPath:codex.path)
@@ -648,6 +649,10 @@ func runMultilingualChecks() throws {
             catch { guard error.localizedDescription.contains(L("任务语言不匹配，请重新生成")) else { throw error } }
         }
     }
+    guard try String(contentsOf:dir.appendingPathComponent("frzh/codex-model.txt"),encoding:.utf8).isEmpty else { throw SubtitleError.invalid("Default Codex model must not pass -m") }
+    var pickedCodex=tools; pickedCodex.codexModel="gpt-test"
+    _ = try GenerationJob(directory:dir.appendingPathComponent("codex-model-job"),tools:pickedCodex).run(video:dir.appendingPathComponent("fixture.mp4"),duration:2000,status:{_ in},partial:{_ in})
+    guard try String(contentsOf:dir.appendingPathComponent("codex-model-job/codex-model.txt"),encoding:.utf8) == "gpt-test" else { throw SubtitleError.invalid("Codex model choice was not passed") }
     let claude=dir.appendingPathComponent("claude")
     let claudeTranslator=#"""
     #!/usr/bin/python3
@@ -708,8 +713,11 @@ func runMultilingualChecks() throws {
         throw SubtitleError.invalid("Logged-out Claude accepted")
     } catch { guard error.localizedDescription.contains("Not logged in"), error.localizedDescription.contains("/login") else { throw error } }
     let legacy=try JSONDecoder().decode(ToolSettings.self,from:Data(#"{"ffmpeg":"a","python":"b","codex":"c","skill":"d"}"#.utf8))
-    guard legacy.model == .codex, legacy.modelPath == "c", legacy.claudeModel == .standard else { throw SubtitleError.invalid("Legacy tool settings did not default to Codex") }
+    guard legacy.model == .codex, legacy.modelPath == "c", legacy.claudeModel == .standard, legacy.codexModel.isEmpty else { throw SubtitleError.invalid("Legacy tool settings did not default to Codex") }
     let editor=EditorController(); _=editor.view
+    // The picker checks below are for speech; keep the user's saved source choice.
+    let savedPicture=PictureSubtitleSettings.enabled; PictureSubtitleSettings.enabled=false
+    defer { PictureSubtitleSettings.enabled=savedPicture }
     DispatchQueue.main.asyncAfter(deadline:.now()+0.2) {
         if let view=NSApp.modalWindow?.contentView, let bitmap=view.bitmapImageRepForCachingDisplay(in:view.bounds) {
             view.cacheDisplay(in:view.bounds,to:bitmap)
