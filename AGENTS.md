@@ -53,7 +53,7 @@
 open dist/VideoEditeur.app
 ```
 
-构建脚本生成 Release 应用并进行本机 ad-hoc 签名，不包含公证、App Store 发布或外部工具打包。避免同时运行使用同一 `.build` 的 Swift 构建和检查。
+构建脚本生成 Release 应用并进行本机 ad-hoc 签名，不包含公证、App Store 发布或外部工具打包。分享用 zip 由 `scripts/package-zip.sh` 以 `ditto` 生成（`dist/*.zip` 不入库）；不要用不保留 Unix 权限的压缩工具，否则解压后可执行文件丢失执行权限，应用无法打开。避免同时运行使用同一 `.build` 的 Swift 构建和检查。
 
 - 核心数据、时间、持久化变更：运行 `check.sh`，为实际边界或回归补充检查，不编写只复述实现的测试。
 - 应用代码变更：运行 `build-app.sh`，对相关操作做针对性的界面检查；确认文字输入、选择、撤销及中英文布局。

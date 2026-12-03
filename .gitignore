@@ -65,3 +65,6 @@ fastlane/screenshots/**/*.png
 fastlane/test_output
 
 __pycache__/
+
+# Release archives made by scripts/package-zip.sh
+dist/*.zip

@@ -903,3 +903,10 @@ Release 构建通过，65/65 核心检查通过；包含译文占位符一致性
 - 修改：选中字幕时，方向键按画面 1 像素（Shift 10 像素）移动位置（`SubtitleCore/SubtitleNudge.swift`，y 向上，限制在画面内），与拖动相同按语言/文字轨道应用；按住期间实时预览，松开按键提交为一步撤销，状态栏显示 X/Y 百分比。文本输入、字幕列表、弹窗、选中视频片段/音乐或区域去字时不截获方向键；锁定行提示解锁。
 - 已执行：`./scripts/check.sh` 156/156（新增步长、方向和边界检查）；`./scripts/build-app.sh` 通过；临时进程（钩子已移除）调用编辑器移动路径：右移 3 次 + Shift 上移 1 次得到 +3 px / +10 px，同语言其他字幕一起移动、中文不变，只产生一步撤销，撤销恢复原位置。
 - 未执行/限制：未在真实窗口中按实际键盘事件验证事件监听（离屏窗口不是 key window）；未检查长按时的重复速率体验。
+
+## 2026-12-03 · zip 打包脚本
+
+- 原因：v1.0 Release 中的 `VideoEditeur.app.zip` 由不记录 Unix 权限的工具压缩（`zipinfo` 显示 `fat`、`-rw----`），解压后 `Contents/MacOS/VideoEditeur` 没有执行权限，macOS 提示无法打开；签名本身有效。
+- 修改：新增 `scripts/package-zip.sh`（默认先构建，`--no-build` 只打包；`ditto -c -k --sequesterRsrc --keepParent`），打包后在临时目录解压，检查可执行权限、签名，并确认不含 `__pycache__`/`.DS_Store`；`.gitignore` 忽略 `dist/*.zip`。`build-app.sh` 每次重新复制 SubtitleSkill 并去掉 `__pycache__`、`.DS_Store`（此前包内带有 `.pyc`）。
+- 已执行：`./scripts/package-zip.sh` 通过（3.1 MB，33 项）；`unzip -Z` 显示 `unx`、`-rwxr-xr-x`；分别用 `unzip` 和“归档实用工具”解压，可执行权限保留、`codesign --verify --strict` 通过。
+- 未执行/限制：未上传到 GitHub Release 再下载验证；应用仍为 ad-hoc 签名、未公证，其他 Mac 首次打开需右键 › 打开（或在“隐私与安全性”中允许）。

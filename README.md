@@ -330,6 +330,8 @@ Projects reference media without copying it. Share the source files alongside a 
 ./scripts/check.sh
 # Build and package the current application
 ./scripts/build-app.sh
+# Zip it for sharing (keeps permissions and signature; checks the unzipped copy)
+./scripts/package-zip.sh
 # Rendering/encoding in a normal macOS session; use a valid local video
 dist/VideoEditeur.app/Contents/MacOS/VideoEditeur --smoke-export input.mp4 /tmp/output.mp4
 # Process cancellation, timeout, recovery, export cancellation, source protection

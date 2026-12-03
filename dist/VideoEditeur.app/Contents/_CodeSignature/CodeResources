@@ -12,10 +12,6 @@
 		<data>
 		vNB4Pc7wjBdqRIUQBu2Srv/z2EE=
 		</data>
-		<key>Resources/SubtitleSkill/scripts/__pycache__/transcribe_srt.cpython-312.pyc</key>
-		<data>
-		8pwXHmKukoXIiJQLtuQMg6nN/f4=
-		</data>
 		<key>Resources/SubtitleSkill/scripts/transcribe_srt.py</key>
 		<data>
 		uUbKZ7YQJz9s/2ry2INjeVB227o=
@@ -35,13 +31,6 @@
 			<key>hash2</key>
 			<data>
 			PGE3v51vliMMJKuYSA2104YV8UHBQyeiLm2xiiTFYng=
-			</data>
-		</dict>
-		<key>Resources/SubtitleSkill/scripts/__pycache__/transcribe_srt.cpython-312.pyc</key>
-		<dict>
-			<key>hash2</key>
-			<data>
-			TXWl8NXZRwez8EAesdtAAe406t1fcDiU1pAKSzF4lJU=
 			</data>
 		</dict>
 		<key>Resources/SubtitleSkill/scripts/transcribe_srt.py</key>

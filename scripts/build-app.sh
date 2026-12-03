@@ -6,7 +6,10 @@ export SWIFTPM_MODULECACHE_OVERRIDE="$PWD/.build/swift-cache"
 swift build --disable-sandbox -c release --product VideoEditeur
 APP="$PWD/dist/VideoEditeur.app"
 mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
+# Fresh copy of the skill, without Python caches or Finder files.
+rm -rf "$APP/Contents/Resources/SubtitleSkill"
 ditto Assets/Skills/video-generate-multilingual-subtitles "$APP/Contents/Resources/SubtitleSkill"
+find "$APP/Contents/Resources/SubtitleSkill" \( -name __pycache__ -o -name .DS_Store \) -prune -exec rm -rf {} +
 cp .build/release/VideoEditeur "$APP/Contents/MacOS/VideoEditeur"
 ICON_SOURCE="$PWD/Assets/Brand/video-editeur-logo-v1.png"
 ICON_SET="$PWD/.build/AppIcon.iconset"
