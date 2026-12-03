@@ -411,7 +411,7 @@ final class EditorController: NSViewController, NSTableViewDataSource, NSTableVi
         bottom.isHidden = !panelToggles.isSelected(forSegment:1)
         panelDivider.isHidden=bottom.isHidden
         panelDivider.frame=NSRect(x:margin,y:statusH+bottomH,width:w-2*margin,height:10)
-        let y=statusH+(bottom.isHidden ? 0 : bottomH+10), paneH=max(240,h-headerH-y-4)
+        let y=statusH+(bottom.isHidden ? 0 : bottomH+10), paneH=max(240,h-headerH-y+2)
         // An auto-hidden panel leaves a narrow tab at its window edge.
         let tabSpace=Self.panelTabWidth+8
         let leftTab:CGFloat=mediaTab.isHidden ? 0 : tabSpace, rightTab:CGFloat=inspectorTab.isHidden ? 0 : tabSpace
