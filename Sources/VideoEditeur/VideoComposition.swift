@@ -86,6 +86,7 @@ struct RenderLayer {
     let placement: ClipPlacement
     let outgoing: Int64
     let isHidden: Bool
+    let lookCube: (size: Int, data: Data, intensity: Double)?
 }
 final class EditInstruction: NSObject, AVVideoCompositionInstructionProtocol {
     let timeRange: CMTimeRange
@@ -173,7 +174,11 @@ struct EditedAsset {
             let layerEntry=layerByID[p.clip.id]
             let isLayer=layerEntry != nil
             let outgoing = !isLayer && i+1<mainCount ? places[i+1].clip.transition : 0
-            layers.append(RenderLayer(trackID:target.trackID,transform:v.preferredTransform,placement:p,outgoing:outgoing,isHidden:layerEntry?.hidden ?? project.isVideoHidden))
+            let resolvedLook: (size: Int, data: Data, intensity: Double)? = p.clip.look.flatMap { look in
+                guard look.intensity > 0, let cube = LookCache.shared.cube(for: look) else { return nil }
+                return (cube.size, cube.data, look.intensity)
+            }
+            layers.append(RenderLayer(trackID:target.trackID,transform:v.preferredTransform,placement:p,outgoing:outgoing,isHidden:layerEntry?.hidden ?? project.isVideoHidden,lookCube:resolvedLook))
             if (isLayer ? !(layerEntry?.muted ?? false) : !project.isVideoMuted),let a=source.tracks(withMediaType:.audio).first,let at=asset.addMutableTrack(withMediaType:.audio,preferredTrackID:kCMPersistentTrackID_Invalid) {
                 let r=CMTimeRangeGetIntersection(sourceRange,otherRange:a.timeRange)
                 if CMTimeGetSeconds(r.duration)>0 {
@@ -305,11 +310,11 @@ final class EditCompositor: NSObject, AVVideoCompositing {
                 if e.brightness != 0 || e.contrast != 1 || e.saturation != 1 {
                     frame=frame.applyingFilter("CIColorControls",parameters:[kCIInputBrightnessKey:e.brightness,kCIInputContrastKey:e.contrast,kCIInputSaturationKey:e.saturation])
                 }
-                if let look=layer.placement.clip.look,look.intensity>0,let cube=LookCache.shared.cube(for:look) {
+                if let cube=layer.lookCube {
                     // LUTs expect gamma-encoded Rec.709/sRGB input; values outside 0…1 (HDR highlights) are clamped by the cube.
                     let extent=frame.extent
                     let graded=frame.applyingFilter("CIColorCubeWithColorSpace",parameters:["inputCubeDimension":cube.size,"inputCubeData":cube.data,"inputColorSpace":Self.sRGBSpace]).cropped(to:extent)
-                    frame=look.intensity >= 0.999 ? graded : frame.applyingFilter("CIDissolveTransition",parameters:[kCIInputTargetImageKey:graded,kCIInputTimeKey:look.intensity]).cropped(to:extent)
+                    frame=cube.intensity >= 0.999 ? graded : frame.applyingFilter("CIDissolveTransition",parameters:[kCIInputTargetImageKey:graded,kCIInputTimeKey:cube.intensity]).cropped(to:extent)
                 }
                 if let regions=layer.placement.clip.eraseRegions,!regions.isEmpty {
                     let sourceTime=min(layer.placement.clip.sourceTime(atOffset:elapsed),layer.placement.clip.sourceEnd-1)

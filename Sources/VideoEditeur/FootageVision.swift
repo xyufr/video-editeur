@@ -27,6 +27,13 @@ final class FootageIndexer {
     static let knownLabels: Set<String>={
         Set(((try? VNClassifyImageRequest().supportedIdentifiers()) ?? []))
     }()
+    private static let knownLabelIndex: [String:[String]]={
+        FootageLexicon.identifierIndex(for:knownLabels)
+    }()
+    private static let graySpace=CGColorSpaceCreateDeviceGray()
+    private static let zhEmbedding: NLEmbedding?=NLEmbedding.wordEmbedding(for:.simplifiedChinese)
+    private static let enEmbedding: NLEmbedding?=NLEmbedding.wordEmbedding(for:.english)
+    private static let frEmbedding: NLEmbedding?=NLEmbedding.wordEmbedding(for:.french)
 
     func snapshot() -> [String:FootageIndex] { lock.lock(); defer { lock.unlock() }; return indexes }
     func isAnalyzing() -> Bool { lock.lock(); defer { lock.unlock() }; return running || !pending.isEmpty }
@@ -124,13 +131,23 @@ final class FootageIndexer {
         text.recognitionLanguages=["zh-Hans","fr-FR","en-US"]; text.minimumTextHeight=0.03
         let faces=VNDetectFaceRectanglesRequest()
         let saliency=VNGenerateObjectnessBasedSaliencyImageRequest()
+        var requests: [VNRequest]=[classify,text,faces,saliency]
+        var aestheticsRequest: AnyObject?
+        if #available(macOS 15.0, *) {
+            let req=VNCalculateImageAestheticsScoresRequest()
+            aestheticsRequest=req
+            requests.append(req)
+        }
         let handler=VNImageRequestHandler(cgImage:image,options:[:])
-        try? handler.perform([classify,text,faces,saliency])
+        try? handler.perform(requests)
         if let box=(saliency.results?.first?.salientObjects ?? []).max(by:{ $0.confidence*Float($0.boundingBox.width*$0.boundingBox.height) < $1.confidence*Float($1.boundingBox.width*$1.boundingBox.height) })?.boundingBox {
             sample.subject=[Float(box.minX),Float(box.minY),Float(box.width),Float(box.height)]
         }
         sample.sharpness=sharpness(image)
-        if #available(macOS 15.0, *) { sample.aesthetics=aestheticsScore(image) }
+        if #available(macOS 15.0, *),let req=aestheticsRequest as? VNCalculateImageAestheticsScoresRequest,let result=req.results?.first {
+            // Utility pictures (screenshots, documents) are not "beautiful shots".
+            sample.aesthetics=result.isUtility ? 0.2 : Float(min(1,max(0,(result.overallScore+1)/2)))
+        }
         for o in (classify.results ?? []).filter({ $0.confidence>=0.15 }).sorted(by:{ $0.confidence>$1.confidence }).prefix(15) { sample.labels[o.identifier]=o.confidence }
         sample.text=(text.results ?? []).compactMap { $0.topCandidates(1).first }.filter { $0.confidence>=0.4 && $0.string.count>=2 }.map(\.string)
         sample.faces=faces.results?.count ?? 0
@@ -142,20 +159,27 @@ final class FootageIndexer {
         let width=320,height=max(2,Int(Double(image.height)*320/Double(max(1,image.width))))
         var pixels=[UInt8](repeating:0,count:width*height)
         let drawn=pixels.withUnsafeMutableBytes { buffer -> Bool in
-            guard let context=CGContext(data:buffer.baseAddress,width:width,height:height,bitsPerComponent:8,bytesPerRow:width,space:CGColorSpaceCreateDeviceGray(),bitmapInfo:CGImageAlphaInfo.none.rawValue) else { return false }
+            guard let context=CGContext(data:buffer.baseAddress,width:width,height:height,bitsPerComponent:8,bytesPerRow:width,space:graySpace,bitmapInfo:CGImageAlphaInfo.none.rawValue) else { return false }
             context.interpolationQuality = .medium; context.draw(image,in:CGRect(x:0,y:0,width:width,height:height)); return true
         }
         guard drawn,height>2 else { return 0.5 }
-        var sum=0.0,squares=0.0,n=0.0
-        for y in 1..<(height-1) {
-            for x in 1..<(width-1) {
-                let i=y*width+x
-                let v=4*Double(pixels[i])-Double(pixels[i-1])-Double(pixels[i+1])-Double(pixels[i-width])-Double(pixels[i+width])
-                sum+=v; squares+=v*v; n+=1
+        var sum: Int64=0, squares: Int64=0
+        let count=(height-2)*(width-2)
+        pixels.withUnsafeBufferPointer { buf in
+            guard let p=buf.baseAddress else { return }
+            for y in 1..<(height-1) {
+                let row=y*width
+                for x in 1..<(width-1) {
+                    let i=row+x
+                    let v=4*Int(p[i])-Int(p[i-1])-Int(p[i+1])-Int(p[i-width])-Int(p[i+width])
+                    sum+=Int64(v); squares+=Int64(v*v)
+                }
             }
         }
-        let variance=squares/n-(sum/n)*(sum/n)
-        return Float(min(1,max(0,(log10(variance+1)-1)/2.3)))
+        let n=Double(count)
+        let mean=Double(sum)/n
+        let variance=Double(squares)/n-mean*mean
+        return Float(min(1,max(0,(log10(max(0,variance)+1)-1)/2.3)))
     }
     @available(macOS 15.0, *)
     static func aestheticsScore(_ image: CGImage) -> Float? {
@@ -178,18 +202,18 @@ final class FootageIndexer {
         for word in Set(words) {
             let isChinese=word.unicodeScalars.contains { (0x3400...0x9FFF).contains($0.value) }
             if isChinese {
-                guard let e=NLEmbedding.wordEmbedding(for:.simplifiedChinese) else { continue }
+                guard let e=zhEmbedding else { continue }
                 for (neighbor,distance) in e.neighbors(for:word,maximumCount:25) where distance<0.95 {
                     for id in lexicon[neighbor] ?? [] { query.add(id,weight:max(0.4,1.2-Double(distance))) }
                 }
                 continue
             }
-            if let e=NLEmbedding.wordEmbedding(for:.english) {
+            if let e=enEmbedding {
                 for (neighbor,distance) in e.neighbors(for:word,maximumCount:25) where distance<0.95 {
-                    for id in FootageLexicon.identifiers(matching:neighbor,in:knownLabels) { query.add(id,weight:max(0.4,1.2-Double(distance))) }
+                    for id in FootageLexicon.identifiers(matching:neighbor,in:knownLabelIndex,known:knownLabels) { query.add(id,weight:max(0.4,1.2-Double(distance))) }
                 }
             }
-            if let e=NLEmbedding.wordEmbedding(for:.french) {
+            if let e=frEmbedding {
                 for (neighbor,distance) in e.neighbors(for:word,maximumCount:25) where distance<0.95 {
                     for id in lexicon[neighbor.folded] ?? [] { query.add(id,weight:max(0.4,1.2-Double(distance))) }
                 }

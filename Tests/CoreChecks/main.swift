@@ -1122,6 +1122,28 @@ do {
     check("AI: recognize_screen_subtitles is offered to AI and MCP") {
         AgentTools.editingTools.contains(AgentTools.screenSubtitles) && AgentTools.definitions.contains { $0["name"] as? String == AgentTools.screenSubtitles }
     }
+    check("Indexed Vision label lookup matches full scan across singular, plural and compound identifiers") {
+        let known: Set<String>=["sky","blue_sky","night_sky","city","cities","glass","puppy","dog_park","cat"]
+        let index=FootageLexicon.identifierIndex(for:known)
+        return ["sky","skies","cities","city","glass","puppies","park","cat","cats","unknown"].allSatisfy { w in
+            FootageLexicon.identifiers(matching:w,in:index,known:known) == FootageLexicon.identifiers(matching:w,in:known)
+        }
+    }
+    check("Cached speed ramp binary search matches segment traversal on boundaries and interior points") {
+        let base=VideoClip(path:"/ramp.mov",duration:20000)
+        let clip=base.withRamp(SpeedRampPreset.hero.points(sourceStart:0,sourceEnd:20000))
+        let segs=clip.speedSegments
+        guard clip.duration == segs.reduce(0,{ $0+$1.duration }), clip.sourceTime(atOffset:0) == 0,
+              clip.sourceTime(atOffset:clip.duration) == 20000, clip.timelineOffset(ofSource:0) == 0,
+              clip.timelineOffset(ofSource:20000) == clip.duration else { return false }
+        var elapsed: Int64=0
+        for s in segs {
+            guard clip.sourceTime(atOffset:elapsed) == s.sourceStart,
+                  clip.timelineOffset(ofSource:s.sourceStart) == elapsed else { return false }
+            elapsed += s.duration
+        }
+        return elapsed == clip.duration
+    }
 }
 print("\(passed) passed, \(failures) failed")
 exit(failures == 0 ? 0:1)

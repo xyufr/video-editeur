@@ -89,27 +89,57 @@ public struct CubeLUT: Equatable {
         var size3: Int?,size1: Int?,rows: [SIMD3<Double>]=[]
         func bad(_ detail: String) -> SubtitleError { SubtitleError.invalid(L("无法读取 LUT 文件：{0}",[detail])) }
         for raw in text.split(whereSeparator:\.isNewline) {
-            let line=raw.split(separator:"#",maxSplits:1,omittingEmptySubsequences:false).first.map(String.init)?.trimmingCharacters(in:.whitespaces) ?? ""
+            let uncommented = raw.firstIndex(of:"#").map { raw[..<$0] } ?? raw
+            let line = uncommented.drop(while:{ $0 == " " || $0 == "\t" })
             if line.isEmpty { continue }
-            let parts=line.split(whereSeparator:{ $0 == " " || $0 == "\t" }).map(String.init)
+            var trimmed = line
+            while let last = trimmed.last, last == " " || last == "\t" { trimmed = trimmed.dropLast() }
+            if trimmed.isEmpty { continue }
+            // Fast path for the tens/hundreds of thousands of numeric RGB rows.
+            if let first = trimmed.first, first.isNumber || first == "-" || first == "+" || first == "." {
+                var p0: Substring?, p1: Substring?, p2: Substring?
+                var extra = false
+                var idx = trimmed.startIndex
+                while idx < trimmed.endIndex {
+                    while idx < trimmed.endIndex && (trimmed[idx] == " " || trimmed[idx] == "\t") { idx = trimmed.index(after: idx) }
+                    if idx == trimmed.endIndex { break }
+                    let start = idx
+                    while idx < trimmed.endIndex && trimmed[idx] != " " && trimmed[idx] != "\t" { idx = trimmed.index(after: idx) }
+                    let token = trimmed[start..<idx]
+                    if p0 == nil { p0 = token }
+                    else if p1 == nil { p1 = token }
+                    else if p2 == nil { p2 = token }
+                    else { extra = true; break }
+                }
+                guard !extra, let s0 = p0, let s1 = p1, let s2 = p2,
+                      let v0 = Double(s0), let v1 = Double(s1), let v2 = Double(s2),
+                      v0.isFinite, v1.isFinite, v2.isFinite, abs(v0)<1e6, abs(v1)<1e6, abs(v2)<1e6 else {
+                    throw bad(L("无法识别的行：{0}",[String(trimmed.prefix(40))]))
+                }
+                rows.append(SIMD3(v0,v1,v2))
+                continue
+            }
+            let parts=trimmed.split(whereSeparator:{ $0 == " " || $0 == "\t" })
             switch parts[0].uppercased() {
             case "TITLE","LUT_3D_INPUT_RANGE","LUT_1D_INPUT_RANGE": continue
             case "LUT_3D_SIZE":
-                guard parts.count == 2,let n=Int(parts[1]),(2...256).contains(n) else { throw bad("LUT_3D_SIZE") }; size3=n
+                guard parts.count == 2,let n=Int(parts[1]),(2...256).contains(n) else { throw bad("LUT_3D_SIZE") }
+                size3=n; rows.reserveCapacity(n*n*n)
             case "LUT_1D_SIZE":
-                guard parts.count == 2,let n=Int(parts[1]),(2...65536).contains(n) else { throw bad("LUT_1D_SIZE") }; size1=n
+                guard parts.count == 2,let n=Int(parts[1]),(2...65536).contains(n) else { throw bad("LUT_1D_SIZE") }
+                size1=n; rows.reserveCapacity(n)
             case "DOMAIN_MIN","DOMAIN_MAX":
                 let expected=parts[0].uppercased() == "DOMAIN_MIN" ? 0.0 : 1.0
                 guard parts.count == 4,parts[1...].allSatisfy({ Double($0).map { abs($0-expected)<1e-6 } ?? false }) else { throw bad(L("仅支持 0–1 的 DOMAIN")) }
             default:
-                let values=parts.compactMap(Double.init)
-                guard values.count == 3,parts.count == 3,values.allSatisfy({ $0.isFinite && abs($0)<1e6 }) else { throw bad(L("无法识别的行：{0}",[String(line.prefix(40))])) }
-                rows.append(SIMD3(values[0],values[1],values[2]))
+                throw bad(L("无法识别的行：{0}",[String(trimmed.prefix(40))]))
             }
         }
         if let n=size3 {
             guard size1 == nil,rows.count == n*n*n else { throw bad(L("数据行数应为 {0}",[String(n*n*n)])) }
-            let lut=CubeLUT(size:n,data:rows.flatMap { [Float($0.x),Float($0.y),Float($0.z),1] })
+            var data=[Float](); data.reserveCapacity(rows.count*4)
+            for row in rows { data.append(Float(row.x)); data.append(Float(row.y)); data.append(Float(row.z)); data.append(1) }
+            let lut=CubeLUT(size:n,data:data)
             return n>maximumSize ? lut.resampled(to:33) : lut
         }
         if let n=size1 {
@@ -118,9 +148,13 @@ public struct CubeLUT: Equatable {
                 let p=x*Double(n-1),i=min(n-2,Int(p)),f=p-Double(i)
                 return rows[i][keyPath:channel]*(1-f)+rows[i+1][keyPath:channel]*f
             }
-            let size=33,scale=Double(size-1); var data=[Float]()
-            for b in 0..<size { for g in 0..<size { for r in 0..<size {
-                data += [Float(lookup(Double(r)/scale,\.x)),Float(lookup(Double(g)/scale,\.y)),Float(lookup(Double(b)/scale,\.z)),1]
+            let size=33,scale=Double(size-1)
+            let rTab=(0..<size).map { Float(lookup(Double($0)/scale,\.x)) }
+            let gTab=(0..<size).map { Float(lookup(Double($0)/scale,\.y)) }
+            let bTab=(0..<size).map { Float(lookup(Double($0)/scale,\.z)) }
+            var data=[Float](); data.reserveCapacity(size*size*size*4)
+            for b in 0..<size { let bv=bTab[b]; for g in 0..<size { let gv=gTab[g]; for r in 0..<size {
+                data.append(rTab[r]); data.append(gv); data.append(bv); data.append(1)
             } } }
             return CubeLUT(size:size,data:data)
         }

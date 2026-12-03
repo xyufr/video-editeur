@@ -59,7 +59,7 @@ public struct VideoClip: Codable, Equatable, Identifiable {
     /// Variable speed keyframes in source time; nil for none.
     public var speedRamp: [SpeedPoint]?
     /// Length on the timeline: the source range played at the clip's speed.
-    public var duration: Int64 { hasSpeedChange ? speedSegments.reduce(0) { $0+$1.duration } : sourceEnd-sourceStart }
+    public var duration: Int64 { cachedDuration }
     public init(id: UUID = UUID(), path: String, duration: Int64) {
         self.id=id; self.path=path; sourceDuration=duration; sourceStart=0; sourceEnd=duration
     }

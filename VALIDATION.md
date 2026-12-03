@@ -861,3 +861,21 @@ Release 构建通过，65/65 核心检查通过；包含译文占位符一致性
   - 用临时假 codex 跑任务级 fr→zh 端到端：译文合并，提示包含 OCR 说明。
   - 临时离屏截图（钩子已移除）：中文与英文界面下对话框两种模式的布局。
 - 未执行/限制：未用真实 Claude/Codex 翻译；未在真实窗口中从生成字幕对话框完整跑一次识别并提交到工程（避免写入真实任务与恢复文件），AI/MCP 入口只做了编译与代码路径检查；未用真实电视/电影素材测试识别率。
+
+## 2026-12-03 · v3.10–v3.13.1 新模块性能优化
+
+- 修改：
+  - **变速曲线与时长计算**（`SubtitleCore/ClipSpeed.swift`、`VideoEditing.swift`、`TimelineThumbnails.swift`）：常速片段直接 O(1) 计算时长与源/时间轴映射（零数组分配）；曲线变速段与前缀偏移加入线程安全缓存 `SpeedCurveCache`，`sourceTime(atOffset:)` / `timelineOffset(ofSource:)` 改用二分查找；变速波形重映射改为单次 O(bins + segments) 双指针扫描，消除每片段高达 24,000 次全量重建 `speedSegments`。
+  - **LUT 合成与 `.cube` 解析**（`VideoComposition.swift`、`SubtitleCore/ColorLook.swift`）：在 `EditedAsset.init` 中按层预解析 LUT 立方体并存入 `RenderLayer.lookCube`，消除 `EditCompositor` 每帧调用 `FileManager.attributesOfItem` 系统调用与锁竞争；`CubeLUT.parse` 改为零 `String` 分配的 `Substring` 数值解析并预分配容量，1D LUT 预计算查找表。
+  - **节拍检测与音频解码**（`SubtitleCore/BeatDetection.swift`、`BeatSync.swift`）：`onsetEnvelope` 按半窗单次累加能量/差分（避免重叠双倍计算，结果等价）；`track` 预计算约 75 项过渡惩罚查表，消除 DP 内层循环百万级 `log()` 调用；`tempoPeriod` 用指针循环；`BeatAudio.samples` 设置 `alwaysCopiesSampleData = false`、按帧 `autoreleasepool` 并使用 `CMBlockBufferGetDataPointer` 零拷贝追加。
+  - **AI Vision、⌘F 查找画面与高光剪辑**（`FootageVision.swift`、`FootageSearchPanel.swift`、`SubtitleCore/FootageSearch.swift`、`SubtitleCore/Highlights.swift`、`Views.swift`）：macOS 15+ 将美感评分合并进同一次 `VNImageRequestHandler.perform`，避免每帧两次 Vision 图像上传；`sharpness` 改用整数拉普拉斯累加并复用灰度色域；静态缓存中/英/法 `NLEmbedding`、预排序词表 `sortedKeys` 与 Vision 标签倒排索引 `identifierIndex`；`visualScore` 消除人脸标签触发的字典拷贝；`FootageHighlights.candidates` 预计算每样本得分并用双指针滑动窗口；`FootageSearchPanel.searchNow()` 改在后台队列执行并缓存图标与片段名；时间轴查找标记改用 `Set` 查表并批量填充。
+  - **画面字幕 OCR**（`ScreenOCR.swift`、`SubtitleCore/ScreenSubtitles.swift`）：每帧扫描加入 `autoreleasepool` 防止长视频内存堆积；复用双缓冲 `CGContext` 与指针交换（零拷贝去重），4K 等宽区域设置 `generator.maximumSize` 避免多余 GPU 渲染；`placements` 提前求值；`ScreenSubtitles.prepare` 将墨色分支提到像素循环外；`ScreenSubtitles.group` 增量维护频次表消除每次重复 Unicode 分解。
+- 已执行并通过：
+  - `./scripts/check.sh`：153/153 通过（新增 2 项：倒排索引标签查找与全量扫描一致性、曲线变速缓存二分查找与分段遍历一致性）。
+  - `./scripts/build-app.sh`：Release 编译、打包与 ad-hoc 签名通过。
+  - `./scripts/smoke-media.sh`：横/竖/旋转导出、封面、SRT 与 12 项服务检查全部通过。
+  - `./scripts/check-editing.sh`：叠化/特效、混音转写、10-bit HLG/PQ 导出与高亮渐变误差（均值 0.55，最大 1）全部通过。
+  - `./scripts/check-multitrack.sh`：中英文多轨、分屏、黑边检测、智能去字、跨轨拖动与撤销检查全部通过。
+  - `dist/VideoEditeur.app/Contents/MacOS/VideoEditeur --check-ai-tools`（临时 ffmpeg/AppKit 夹具）：MCP 通信、LUT 渲染（Δ74.8 / 50% Δ37.7 / 单位 cube Δ0.24）、2×/0.5×/英雄时刻曲线变速（映射帧 Δ0.0）、AI Vision 9 帧缓存与质量/美感评分、高光剪辑与节拍对齐、音乐波形（300 峰值）、120.1 BPM 节拍检测与自动卡点全部通过。
+  - `dist/VideoEditeur.app/Contents/MacOS/VideoEditeur --smoke-ocr`（4 s 双语字幕测试夹具，`bottom40 fr`）：识别出 `Bonjour Paris` 与 `Merci beaucoup` 两条字幕，耗时 0.7 s。
+- 未执行/限制：媒体、Vision 与打包检查需系统 VideoToolbox / Vision / CoreGraphics 服务而在非沙箱会话运行；未在真实窗口中对长视频（数十分钟/4K）做交互体感与内存曲线实测，未运行消耗额度的 `--smoke-generate`。

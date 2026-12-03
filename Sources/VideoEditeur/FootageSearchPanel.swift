@@ -10,6 +10,13 @@ final class FootageSearchPanel: NSPanel, NSSearchFieldDelegate, NSTableViewDataS
     let table=NSTableView()
     var hits: [FootageHit]=[]
     private var pendingSearch: DispatchWorkItem?
+    private var searchGeneration=0
+    private var clipNameByID: [UUID:String]=[:]
+    private static let kindIcons: [FootageHit.Kind:NSImage?]=[
+        .visual: NSImage(systemSymbolName:"eye",accessibilityDescription:L("画面")),
+        .onScreenText: NSImage(systemSymbolName:"textformat",accessibilityDescription:L("画面文字")),
+        .speech: NSImage(systemSymbolName:"quote.bubble",accessibilityDescription:L("字幕"))
+    ]
 
     init(editor: EditorController) {
         self.editor=editor
@@ -47,7 +54,7 @@ final class FootageSearchPanel: NSPanel, NSSearchFieldDelegate, NSTableViewDataS
         initialFirstResponder=field
     }
 
-    override func close() { super.close(); pendingSearch?.cancel(); editor?.timeline.searchHits=[] }
+    override func close() { super.close(); pendingSearch?.cancel(); searchGeneration &+= 1; editor?.timeline.searchHits=[] }
     func controlTextDidChange(_ obj: Notification) { scheduleSearch() }
     func scheduleSearch(delay: TimeInterval=0.25) {
         pendingSearch?.cancel()
@@ -56,11 +63,29 @@ final class FootageSearchPanel: NSPanel, NSSearchFieldDelegate, NSTableViewDataS
     }
     @objc func searchNow() {
         pendingSearch?.cancel(); pendingSearch=nil
+        searchGeneration &+= 1
+        let generation=searchGeneration
         guard let editor else { return }
         let text=field.stringValue.trimmingCharacters(in:.whitespacesAndNewlines)
-        hits=text.isEmpty ? [] : FootageSearch.search(FootageIndexer.query(text),project:editor.project,indexes:FootageIndexer.shared.snapshot())
-        table.reloadData(); editor.timeline.searchHits=hits
-        updateStatus(nil)
+        if text.isEmpty {
+            hits=[]; clipNameByID=[:]
+            table.reloadData(); editor.timeline.searchHits=[]
+            updateStatus(nil)
+            return
+        }
+        let project=editor.project
+        let indexes=FootageIndexer.shared.snapshot()
+        DispatchQueue.global(qos:.userInitiated).async { [weak self] in
+            let found=FootageSearch.search(FootageIndexer.query(text),project:project,indexes:indexes)
+            let names=Dictionary(uniqueKeysWithValues:project.allClips.map { ($0.id,"  ·  "+URL(fileURLWithPath:$0.path).lastPathComponent) })
+            DispatchQueue.main.async {
+                guard let self,self.searchGeneration == generation,let editor=self.editor else { return }
+                self.hits=found
+                self.clipNameByID=names
+                self.table.reloadData(); editor.timeline.searchHits=found
+                self.updateStatus(nil)
+            }
+        }
     }
     func updateStatus(_ progress: FootageIndexer.Progress?) {
         guard let editor else { return }
@@ -101,15 +126,15 @@ final class FootageSearchPanel: NSPanel, NSSearchFieldDelegate, NSTableViewDataS
                                          text.trailingAnchor.constraint(equalTo:c.trailingAnchor,constant:-4),text.centerYAnchor.constraint(equalTo:c.centerYAnchor)])
             c.imageView=icon; c.textField=text; return c
         }()
-        let (symbol,kind): (String,String)
+        let kind: String
         switch hit.kind {
-        case .visual: (symbol,kind)=("eye",L("画面"))
-        case .onScreenText: (symbol,kind)=("textformat",L("画面文字"))
-        case .speech: (symbol,kind)=("quote.bubble",L("字幕"))
+        case .visual: kind=L("画面")
+        case .onScreenText: kind=L("画面文字")
+        case .speech: kind=L("字幕")
         }
-        cell.imageView?.image=NSImage(systemSymbolName:symbol,accessibilityDescription:kind)
+        cell.imageView?.image=Self.kindIcons[hit.kind] ?? nil
         func time(_ ms: Int64) -> String { String(format:"%02lld:%02lld.%lld",ms/60000,(ms/1000)%60,(ms%1000)/100) }
-        let clip=hit.clipID.flatMap { id in editor?.project.allClips.first { $0.id == id } }.map { "  ·  "+URL(fileURLWithPath:$0.path).lastPathComponent } ?? ""
+        let clip=hit.clipID.flatMap { clipNameByID[$0] } ?? ""
         let line=NSMutableAttributedString(string:"\(time(hit.start))–\(time(hit.end))  \(kind)\(clip)\n",attributes:[.font:NSFont.monospacedDigitSystemFont(ofSize:11,weight:.medium),.foregroundColor:NSColor.labelColor])
         line.append(NSAttributedString(string:hit.detail,attributes:[.font:NSFont.systemFont(ofSize:11),.foregroundColor:NSColor.secondaryLabelColor]))
         cell.textField?.attributedStringValue=line

@@ -14,15 +14,32 @@ enum BeatAudio {
         reader.timeRange=CMTimeRange(start:CMTime(value:from,timescale:1000),end:CMTime(value:to,timescale:1000))
         let output=AVAssetReaderTrackOutput(track:track,outputSettings:[AVFormatIDKey:kAudioFormatLinearPCM,AVSampleRateKey:rate,AVNumberOfChannelsKey:1,
             AVLinearPCMBitDepthKey:32,AVLinearPCMIsFloatKey:true,AVLinearPCMIsBigEndianKey:false,AVLinearPCMIsNonInterleaved:false])
+        output.alwaysCopiesSampleData=false
         reader.add(output)
         guard reader.startReading() else { throw reader.error ?? SubtitleError.invalid(L("无法读取音乐")) }
         var result=[Float](); result.reserveCapacity(Int(Double(to-from)/1000*rate)+1024)
+        var scratch=[Float]()
         while let buffer=output.copyNextSampleBuffer() {
-            guard let block=CMSampleBufferGetDataBuffer(buffer) else { continue }
-            let length=CMBlockBufferGetDataLength(block)
-            var chunk=[Float](repeating:0,count:length/4)
-            chunk.withUnsafeMutableBytes { _=CMBlockBufferCopyDataBytes(block,atOffset:0,dataLength:length,destination:$0.baseAddress!) }
-            result += chunk
+            autoreleasepool {
+                guard let block=CMSampleBufferGetDataBuffer(buffer) else { return }
+                let length=CMBlockBufferGetDataLength(block)
+                let count=length/4
+                guard count>0 else { return }
+                var lengthAtOffset=0, totalLength=0
+                var rawPointer: UnsafeMutablePointer<Int8>?
+                if CMBlockBufferGetDataPointer(block,atOffset:0,lengthAtOffsetOut:&lengthAtOffset,totalLengthOut:&totalLength,dataPointerOut:&rawPointer) == kCMBlockBufferNoErr,
+                   let rawPointer, lengthAtOffset >= length {
+                    rawPointer.withMemoryRebound(to:Float.self,capacity:count) { ptr in
+                        result.append(contentsOf:UnsafeBufferPointer(start:ptr,count:count))
+                    }
+                } else {
+                    if scratch.count < count { scratch=[Float](repeating:0,count:count) }
+                    let status=scratch.withUnsafeMutableBytes {
+                        CMBlockBufferCopyDataBytes(block,atOffset:0,dataLength:length,destination:$0.baseAddress!)
+                    }
+                    if status == kCMBlockBufferNoErr { result.append(contentsOf:scratch.prefix(count)) }
+                }
+            }
         }
         guard reader.status == .completed else { throw reader.error ?? SubtitleError.invalid(L("无法读取音乐")) }
         return result

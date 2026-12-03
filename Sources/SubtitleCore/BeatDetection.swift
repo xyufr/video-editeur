@@ -30,15 +30,31 @@ public enum BeatDetector {
         let hop=max(1,Int((sampleRate/frameRate).rounded())),window=hop*2
         let count=max(0,(samples.count-window)/hop+1)
         guard count>1 else { return [] }
-        var full=[Double](repeating:0,count:count),bright=[Double](repeating:0,count:count)
-        for frame in 0..<count {
-            let start=frame*hop
-            var e=0.0,d=0.0,previous=Double(samples[start])
-            for i in start..<(start+window) {
-                let x=Double(samples[i]); e+=x*x
-                let diff=x-previous; d+=diff*diff; previous=x
+        // Each 2-hop window shares one hop with its neighbour; sum each hop once instead of twice.
+        let hops=count+1
+        var eHop=[Double](repeating:0,count:hops),dHop=[Double](repeating:0,count:hops)
+        samples.withUnsafeBufferPointer { buf in
+            guard let ptr=buf.baseAddress else { return }
+            for h in 0..<hops {
+                let start=h*hop, end=start+hop
+                var e=0.0, d=0.0, previous=Double(ptr[start])
+                for i in start..<end {
+                    let x=Double(ptr[i]); e+=x*x
+                    let diff=x-previous; d+=diff*diff; previous=x
+                }
+                eHop[h]=e; dHop[h]=d
             }
-            full[frame]=log(1e-10+e/Double(window)); bright[frame]=log(1e-10+d/Double(window))
+        }
+        let invWindow=1.0/Double(window)
+        var full=[Double](repeating:0,count:count),bright=[Double](repeating:0,count:count)
+        samples.withUnsafeBufferPointer { buf in
+            guard let ptr=buf.baseAddress else { return }
+            for frame in 0..<count {
+                let mid=(frame+1)*hop
+                let seam=Double(ptr[mid])-Double(ptr[mid-1])
+                full[frame]=log(1e-10+(eHop[frame]+eHop[frame+1])*invWindow)
+                bright[frame]=log(1e-10+(dHop[frame]+dHop[frame+1]+seam*seam)*invWindow)
+            }
         }
         var onset=[Double](repeating:0,count:count)
         for i in 1..<count { onset[i]=max(0,full[i]-full[i-1])+max(0,bright[i]-bright[i-1]) }
@@ -62,11 +78,15 @@ public enum BeatDetector {
         guard envelope.count>maxLag*2 else { return nil }
         let mean=envelope.reduce(0,+)/Double(envelope.count)
         let centered=envelope.map { $0-mean }
+        let n=centered.count
         var scores=[Double](repeating:0,count:maxLag+2)
-        for lag in (minLag-1)...(maxLag+1) {
-            var sum=0.0
-            for i in lag..<centered.count { sum+=centered[i]*centered[i-lag] }
-            scores[lag]=sum/Double(centered.count-lag)
+        centered.withUnsafeBufferPointer { buf in
+            guard let ptr=buf.baseAddress else { return }
+            for lag in (minLag-1)...(maxLag+1) {
+                var sum=0.0
+                for i in lag..<n { sum+=ptr[i]*ptr[i-lag] }
+                scores[lag]=sum/Double(n-lag)
+            }
         }
         var best: (lag: Int,score: Double)?
         for lag in minLag...maxLag {
@@ -87,13 +107,20 @@ public enum BeatDetector {
         let n=envelope.count
         var score=envelope,previous=[Int](repeating:-1,count:n)
         let low=Int((period/2).rounded()),high=Int((period*2).rounded())
+        // Precompute the transition penalty table once instead of calling `log()` inside the O(n·period) loop.
+        var penalties=[Double](repeating:0,count:max(0,high-low+1))
+        if high>=low {
+            for d in low...high {
+                let gap=log(Double(d)/period)
+                penalties[d-low]=tightness*gap*gap
+            }
+        }
         for t in 0..<n {
             var bestScore = -Double.infinity,bestIndex = -1
             let from=max(0,t-high),to=t-low
             if to>=from {
                 for p in from...to {
-                    let gap=log(Double(t-p)/period)
-                    let s=score[p]-tightness*gap*gap
+                    let s=score[p]-penalties[t-p-low]
                     if s>bestScore { bestScore=s; bestIndex=p }
                 }
             }

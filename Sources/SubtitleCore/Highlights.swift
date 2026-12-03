@@ -50,31 +50,59 @@ public enum FootageHighlights {
             guard let index = indexes[p.clip.path] else { continue }
             let clip = p.clip, window = min(length, clip.duration)
             guard window > 0 else { continue }
+            let half = index.interval / 2
+            // Precompute per-sample quality and recognition score once for samples overlapping the clip.
+            struct ScoredSample {
+                let time: Int64
+                let sharp: Double
+                let aesthetic: Double
+                let framing: Double
+                let recognition: Double?
+                let frameScore: Double
+                let detail: String
+            }
+            var scored: [ScoredSample] = []
+            scored.reserveCapacity(index.samples.count)
+            for s in index.samples where s.time + half > clip.sourceStart && s.time - half < clip.sourceEnd {
+                let q = quality(s)
+                if let (score, detail) = FootageSearch.visualScore(query, s) {
+                    scored.append(ScoredSample(time: s.time, sharp: q.sharp, aesthetic: q.aesthetic, framing: q.framing,
+                                               recognition: score, frameScore: score * (0.4 + 0.6 * q.total), detail: detail))
+                } else {
+                    scored.append(ScoredSample(time: s.time, sharp: q.sharp, aesthetic: q.aesthetic, framing: q.framing,
+                                               recognition: nil, frameScore: 0, detail: ""))
+                }
+            }
+            guard !scored.isEmpty else { continue }
             var found: [HighlightCandidate] = []
             let step: Int64 = max(250, min(1000, index.interval / 2))
             var offsets = Array(stride(from: Int64(0), through: clip.duration - window, by: Int(step)))
             if offsets.last != clip.duration - window { offsets.append(clip.duration - window) }
+            var lo = 0, hi = 0
             for offset in offsets {
                 let a = clip.sourceTime(atOffset: offset), b = clip.sourceTime(atOffset: offset + window)
-                let inside = index.samples.filter { $0.time + index.interval / 2 > a && $0.time - index.interval / 2 < b }
-                guard !inside.isEmpty else { continue }
+                while lo < scored.count && scored[lo].time + half <= a { lo += 1 }
+                if hi < lo { hi = lo }
+                while hi < scored.count && scored[hi].time - half < b { hi += 1 }
+                let count = hi - lo
+                guard count > 0 else { continue }
                 var matched = 0, recognition = 0.0, sharp = 0.0, aesthetic = 0.0, frame = 0.0
-                var best: (Double, FootageSample, String)?
-                for s in inside {
-                    let q = quality(s)
-                    sharp += q.sharp; aesthetic += q.aesthetic; frame += q.framing
-                    guard let (score, detail) = FootageSearch.visualScore(query, s) else { continue }
-                    matched += 1; recognition += score
-                    let frameScore = score * (0.4 + 0.6 * q.total)
-                    if best == nil || frameScore > best!.0 { best = (frameScore, s, detail) }
+                var bestScore = -1.0, bestTime: Int64 = 0, bestDetail = ""
+                for idx in lo..<hi {
+                    let s = scored[idx]
+                    sharp += s.sharp; aesthetic += s.aesthetic; frame += s.framing
+                    if let rec = s.recognition {
+                        matched += 1; recognition += rec
+                        if s.frameScore > bestScore { bestScore = s.frameScore; bestTime = s.time; bestDetail = s.detail }
+                    }
                 }
-                let n = Double(inside.count), coverage = Double(matched) / n
-                guard coverage >= minimumCoverage, let best else { continue }
+                let n = Double(count), coverage = Double(matched) / n
+                guard coverage >= minimumCoverage, bestScore >= 0 else { continue }
                 sharp /= n; aesthetic /= n; frame /= n
                 if requireComplete && (frame < 0.5 || sharp < 0.3) { continue }
                 let total = (recognition / Double(matched)) * coverage * (0.4 + 0.6 * (0.5 * sharp + 0.25 * aesthetic + 0.25 * frame))
                 found.append(HighlightCandidate(clipID: clip.id, offset: offset, length: window, score: total, coverage: coverage,
-                                                sharpness: sharp, aesthetics: aesthetic, framing: frame, bestFrame: best.1.time, detail: best.2))
+                                                sharpness: sharp, aesthetics: aesthetic, framing: frame, bestFrame: bestTime, detail: bestDetail))
             }
             var chosen: [HighlightCandidate] = []
             for c in found.sorted(by: { $0.score != $1.score ? $0.score > $1.score : $0.offset < $1.offset }) where chosen.count < perClip {

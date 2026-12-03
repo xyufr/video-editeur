@@ -77,10 +77,19 @@ public enum ScreenSubtitles {
     /// Fills `gray` (one byte a pixel) from RGBA pixels (`stride` bytes a pixel, R first) for the given ink.
     public static func prepare(_ pixels: UnsafePointer<UInt8>, count: Int, stride: Int = 4, into gray: UnsafeMutablePointer<UInt8>, ink: Ink) {
         var p=0
-        for i in 0..<count {
-            let r=Int(pixels[p]), g=Int(pixels[p+1]), b=Int(pixels[p+2]), light=min(r,g)
-            gray[i]=UInt8(ink == .yellow ? 255-min(255,max(0,2*(light-b))) : 255-light)
-            p+=stride
+        if ink == .yellow {
+            for i in 0..<count {
+                let r=Int(pixels[p]), g=Int(pixels[p+1]), b=Int(pixels[p+2]), light=r < g ? r : g
+                let v=2*(light-b)
+                gray[i]=UInt8(255-(v <= 0 ? 0 : (v >= 255 ? 255 : v)))
+                p+=stride
+            }
+        } else {
+            for i in 0..<count {
+                let r=pixels[p], g=pixels[p+1]
+                gray[i]=255 &- (r < g ? r : g)
+                p+=stride
+            }
         }
     }
 
@@ -166,7 +175,43 @@ public enum ScreenSubtitles {
     /// Consecutive samples with the same (or nearly the same) text become one cue; a single missed sample
     /// does not split it, one-sample flashes are dropped, and each cue shows its most frequent reading.
     public static func group(_ samples: [(time: Int64, text: String)], interval: Int64 = interval, language: Language, duration: Int64) -> [Cue] {
-        typealias Run=(start: Int64, last: Int64, texts: [String])
+        struct Run {
+            var start: Int64
+            var last: Int64
+            var texts: [String]
+            var counts: [String: (count: Int, longest: String)]
+            var bestKey: String
+            var bestCount: Int
+            var bestText: String
+            init(time: Int64, text: String) {
+                start=time; last=time; texts=[text]
+                let k=ScreenSubtitles.key(text)
+                counts=[k:(1,text)]; bestKey=k; bestCount=1; bestText=text
+            }
+            mutating func append(time: Int64, text: String) {
+                last=time; texts.append(text)
+                let k=ScreenSubtitles.key(text)
+                var entry=counts[k] ?? (0,text)
+                entry.count+=1
+                if text.count > entry.longest.count { entry.longest=text }
+                counts[k]=entry
+                if entry.count > bestCount || (entry.count == bestCount && (k == bestKey || k.count > bestKey.count)) {
+                    bestKey=k; bestCount=entry.count; bestText=entry.longest
+                }
+            }
+            mutating func merge(_ other: Run) {
+                last=other.last; texts+=other.texts
+                for (k,v) in other.counts {
+                    var entry=counts[k] ?? (0,v.longest)
+                    entry.count+=v.count
+                    if v.longest.count > entry.longest.count { entry.longest=v.longest }
+                    counts[k]=entry
+                    if entry.count > bestCount || (entry.count == bestCount && (k == bestKey || k.count > bestKey.count)) {
+                        bestKey=k; bestCount=entry.count; bestText=entry.longest
+                    }
+                }
+            }
+        }
         var runs: [Run]=[], current: Run?, misses=0
         func close() { if let c=current { runs.append(c) }; current=nil; misses=0 }
         for (time,raw) in samples {
@@ -175,17 +220,17 @@ public enum ScreenSubtitles {
                 if current != nil { misses += 1; if misses > 1 { close() } }
                 continue
             }
-            if let c=current, similar(representative(c.texts),text), time-c.last <= interval*2+interval/2 {
-                current=(c.start,time,c.texts+[text]); misses=0; continue
+            if var c=current, time-c.last <= interval*2+interval/2, similar(c.bestText,text) {
+                c.append(time:time,text:text); current=c; misses=0; continue
             }
-            close(); current=(time,time,[text])
+            close(); current=Run(time:time,text:text)
         }
         close()
         // A flicker of other text between two readings of the same line joins them again.
         var merged: [Run]=[]
         for run in runs where run.texts.count > 1 || interval >= 500 {
-            if let last=merged.last, run.start-last.last <= interval*3, similar(representative(last.texts),representative(run.texts)) {
-                merged[merged.count-1]=(last.start,run.last,last.texts+run.texts)
+            if let last=merged.last, run.start-last.last <= interval*3, similar(last.bestText,run.bestText) {
+                merged[merged.count-1].merge(run)
             } else { merged.append(run) }
         }
         var cues: [Cue]=[]
@@ -194,7 +239,7 @@ public enum ScreenSubtitles {
             var end=min(run.last+interval,duration)
             if i+1 < merged.count { end=min(end,merged[i+1].start) }
             if end-start < 300 { continue }
-            cues.append(Cue(language:language,start:start,end:end,text:representative(run.texts)))
+            cues.append(Cue(language:language,start:start,end:end,text:run.bestText))
         }
         return cues
     }

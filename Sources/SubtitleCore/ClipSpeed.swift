@@ -48,6 +48,69 @@ public enum SpeedRampPreset: String, CaseIterable, Codable {
     }
 }
 
+/// Thread-safe bounded cache for discretized speed-ramp segments and cumulative timeline offsets.
+private final class SpeedCurveCache {
+    struct Key: Hashable {
+        let sourceDuration: Int64
+        let sourceStart: Int64
+        let sourceEnd: Int64
+        let ramp: [SpeedPoint]
+    }
+    struct Entry {
+        let segments: [SpeedSegment]
+        let timelineStarts: [Int64]
+        let totalDuration: Int64
+    }
+    static let shared = SpeedCurveCache()
+    private let lock = NSLock()
+    private var entries: [Key: Entry] = [:]
+
+    func entry(for clip: VideoClip, ramp: [SpeedPoint]) -> Entry {
+        let key = Key(sourceDuration: clip.sourceDuration, sourceStart: clip.sourceStart, sourceEnd: clip.sourceEnd, ramp: ramp)
+        lock.lock()
+        if let hit = entries[key] { lock.unlock(); return hit }
+        lock.unlock()
+        let computed = Self.build(clip: clip, ramp: ramp)
+        lock.lock()
+        if entries.count >= 256 { entries.removeAll(keepingCapacity: true) }
+        entries[key] = computed
+        lock.unlock()
+        return computed
+    }
+
+    private static func build(clip: VideoClip, ramp: [SpeedPoint]) -> Entry {
+        let sourceStart = clip.sourceStart, sourceEnd = clip.sourceEnd
+        guard sourceEnd > sourceStart else { return Entry(segments: [], timelineStarts: [], totalDuration: 0) }
+        let step = VideoClip.rampStep(max(clip.sourceDuration, sourceEnd))
+        func next(_ t: Int64) -> Int64 { min(sourceEnd, (t / step + 1) * step) }
+        let first = ramp[0], last = ramp[ramp.count - 1]
+        var rampIndex = 1
+        func speedAt(_ t: Int64) -> Double {
+            if t <= first.time { return first.speed }
+            if t >= last.time { return last.speed }
+            while rampIndex < ramp.count - 1 && ramp[rampIndex].time <= t { rampIndex += 1 }
+            let a = ramp[rampIndex - 1], b = ramp[rampIndex]
+            guard b.time > a.time else { return b.speed }
+            return a.speed + (b.speed - a.speed) * Double(t - a.time) / Double(b.time - a.time)
+        }
+        var segments: [SpeedSegment] = []
+        var timelineStarts: [Int64] = []
+        var total: Int64 = 0
+        var a = sourceStart
+        while a < sourceEnd {
+            var b = next(a)
+            let s = (speedAt((a + b) / 2) * 1000).rounded() / 1000
+            while b < sourceEnd, (speedAt((b + next(b)) / 2) * 1000).rounded() / 1000 == s { b = next(b) }
+            let dur = max(1, Int64((Double(b - a) / s).rounded()))
+            segments.append(SpeedSegment(sourceStart: a, sourceEnd: b, speed: s, duration: dur))
+            timelineStarts.append(total)
+            total += dur
+            a = b
+        }
+        return Entry(segments: segments, timelineStarts: timelineStarts, totalDuration: total)
+    }
+}
+
 extension VideoClip {
     public static let speedRange: ClosedRange<Double> = 0.1...10
     /// Source milliseconds per ramp segment: 40 ms for short files, up to 200 ms for long ones.
@@ -56,6 +119,17 @@ extension VideoClip {
     public var sourceLength: Int64 { sourceEnd-sourceStart }
     public var hasSpeedChange: Bool { speedRamp != nil || (speed ?? 1) != 1 }
     public var playbackSpeed: Double { speed ?? 1 }
+
+    var cachedDuration: Int64 {
+        guard sourceEnd > sourceStart else { return 0 }
+        if let ramp = speedRamp, !ramp.isEmpty {
+            return SpeedCurveCache.shared.entry(for: self, ramp: ramp).totalDuration
+        }
+        if let speed, speed != 1 {
+            return max(1, Int64((Double(sourceEnd - sourceStart) / speed).rounded()))
+        }
+        return sourceEnd - sourceStart
+    }
 
     public func speed(atSource t: Int64) -> Double {
         guard let ramp=speedRamp,let first=ramp.first,let last=ramp.last else { return playbackSpeed }
@@ -68,51 +142,60 @@ extension VideoClip {
 
     /// The source range as constant-speed pieces; one piece without a ramp.
     public var speedSegments: [SpeedSegment] {
-        func piece(_ a: Int64,_ b: Int64,_ s: Double) -> SpeedSegment {
-            SpeedSegment(sourceStart:a,sourceEnd:b,speed:s,duration:max(1,Int64((Double(b-a)/s).rounded())))
-        }
         guard sourceEnd>sourceStart else { return [] }
-        guard speedRamp != nil else { return [piece(sourceStart,sourceEnd,playbackSpeed)] }
-        // The grid is fixed in source time (from the whole file's length), so splitting or trimming
-        // only changes the piece at the cut and the halves add up to the original length.
-        let step=Self.rampStep(max(sourceDuration,sourceEnd))
-        func next(_ t: Int64) -> Int64 { min(sourceEnd,(t/step+1)*step) }
-        var result: [SpeedSegment]=[],a=sourceStart
-        while a<sourceEnd {
-            var b=next(a)
-            let s=(speed(atSource:(a+b)/2)*1000).rounded()/1000
-            // Merge flat parts of the curve into one segment.
-            while b<sourceEnd,(speed(atSource:(b+next(b))/2)*1000).rounded()/1000 == s { b=next(b) }
-            result.append(piece(a,b,s)); a=b
+        if let ramp=speedRamp,!ramp.isEmpty {
+            return SpeedCurveCache.shared.entry(for:self,ramp:ramp).segments
         }
-        return result
+        let s=playbackSpeed
+        return [SpeedSegment(sourceStart:sourceStart,sourceEnd:sourceEnd,speed:s,duration:max(1,Int64((Double(sourceEnd-sourceStart)/s).rounded())))]
     }
 
     /// Source time shown `offset` ms after the clip starts on the timeline.
     public func sourceTime(atOffset offset: Int64) -> Int64 {
         guard hasSpeedChange else { return sourceStart+offset }
-        var elapsed: Int64=0
-        for s in speedSegments {
-            if offset<elapsed+s.duration {
-                let inside=Double(max(0,offset-elapsed))*Double(s.sourceEnd-s.sourceStart)/Double(s.duration)
-                return min(s.sourceEnd,s.sourceStart+Int64(inside.rounded()))
-            }
-            elapsed+=s.duration
+        guard sourceEnd>sourceStart else { return sourceEnd }
+        guard let ramp=speedRamp,!ramp.isEmpty else {
+            let dur=max(1,Int64((Double(sourceEnd-sourceStart)/playbackSpeed).rounded()))
+            if offset >= dur { return sourceEnd }
+            let inside=Double(max(0,offset))*Double(sourceEnd-sourceStart)/Double(dur)
+            return min(sourceEnd,sourceStart+Int64(inside.rounded()))
         }
-        return sourceEnd
+        let entry=SpeedCurveCache.shared.entry(for:self,ramp:ramp)
+        let segments=entry.segments, starts=entry.timelineStarts
+        guard !segments.isEmpty, offset < entry.totalDuration else { return sourceEnd }
+        // Binary search for the last segment whose timeline start <= max(0, offset).
+        let clamped=max(0,offset)
+        var lo=0, hi=segments.count-1
+        while lo<hi {
+            let mid=(lo+hi+1)/2
+            if starts[mid] <= clamped { lo=mid } else { hi=mid-1 }
+        }
+        let s=segments[lo], elapsed=starts[lo]
+        let inside=Double(max(0,offset-elapsed))*Double(s.sourceEnd-s.sourceStart)/Double(s.duration)
+        return min(s.sourceEnd,s.sourceStart+Int64(inside.rounded()))
     }
     /// Timeline offset (from the clip start) where source time `t` is shown.
     public func timelineOffset(ofSource t: Int64) -> Int64 {
         guard hasSpeedChange else { return t-sourceStart }
         if t<=sourceStart { return 0 }
-        var elapsed: Int64=0
-        for s in speedSegments {
-            if t<s.sourceEnd {
-                return elapsed+Int64((Double(t-s.sourceStart)*Double(s.duration)/Double(s.sourceEnd-s.sourceStart)).rounded())
-            }
-            elapsed+=s.duration
+        guard sourceEnd>sourceStart else { return 0 }
+        guard let ramp=speedRamp,!ramp.isEmpty else {
+            let dur=max(1,Int64((Double(sourceEnd-sourceStart)/playbackSpeed).rounded()))
+            if t>=sourceEnd { return dur }
+            return Int64((Double(t-sourceStart)*Double(dur)/Double(sourceEnd-sourceStart)).rounded())
         }
-        return elapsed
+        let entry=SpeedCurveCache.shared.entry(for:self,ramp:ramp)
+        let segments=entry.segments, starts=entry.timelineStarts
+        guard !segments.isEmpty else { return 0 }
+        if t >= sourceEnd { return entry.totalDuration }
+        // Binary search for the first segment with sourceEnd > t.
+        var lo=0, hi=segments.count-1
+        while lo<hi {
+            let mid=(lo+hi)/2
+            if segments[mid].sourceEnd > t { hi=mid } else { lo=mid+1 }
+        }
+        let s=segments[lo]
+        return starts[lo]+Int64((Double(t-s.sourceStart)*Double(s.duration)/Double(s.sourceEnd-s.sourceStart)).rounded())
     }
 
     public var isSpeedValid: Bool {

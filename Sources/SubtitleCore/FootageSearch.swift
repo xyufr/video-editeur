@@ -160,6 +160,33 @@ public enum FootageLexicon {
         return map
     }()
 
+    /// Pre-sorted lexicon keys (longest first) so queries do not re-sort ~800 keys on every search.
+    public static let sortedKeys: [String] = entries.keys.sorted { $0.count > $1.count }
+
+    /// Inverted index from token to sorted Vision identifiers, for O(1) lookup during embedding expansion.
+    public static func identifierIndex(for known: Set<String>) -> [String: [String]] {
+        var map: [String: Set<String>] = [:]
+        for id in known {
+            map[id, default: []].insert(id)
+            for part in id.split(separator: "_") {
+                map[String(part), default: []].insert(id)
+            }
+        }
+        return map.mapValues { $0.sorted() }
+    }
+
+    /// Identifiers matching `word` using a prebuilt index from `identifierIndex(for:)`.
+    public static func identifiers(matching word: String, in index: [String: [String]], known: Set<String>) -> [String] {
+        let w = word.folded
+        guard w.count >= 3 else { return known.contains(w) ? [w] : [] }
+        let singular = w.hasSuffix("ies") ? String(w.dropLast(3)) + "y" : w.hasSuffix("s") && !w.hasSuffix("ss") ? String(w.dropLast()) : w
+        if w == singular { return index[w] ?? [] }
+        let a = index[w] ?? [], b = index[singular] ?? []
+        if a.isEmpty { return b }
+        if b.isEmpty { return a }
+        return Array(Set(a).union(b)).sorted()
+    }
+
     /// Identifiers that are Vision labels, for matching English words directly ("sky" → sky, blue_sky, night_sky).
     public static func identifiers(matching word: String, in known: Set<String>) -> [String] {
         let w = word.folded
@@ -193,7 +220,7 @@ public struct FootageQuery: Equatable {
         text = folded; concepts = [:]; unmatched = []
         var rest = folded
         // Longest lexicon phrases first, so "bord de mer" beats "mer" and "小狗" beats "狗".
-        for key in FootageLexicon.entries.keys.sorted(by: { $0.count > $1.count }) where Self.contains(rest, key) {
+        for key in FootageLexicon.sortedKeys where Self.contains(rest, key) {
             for id in FootageLexicon.entries[key]! { concepts[id] = 1 }
             rest = Self.removing(key, from: rest)
         }
@@ -299,11 +326,12 @@ public enum FootageSearch {
     }
 
     public static func visualScore(_ query: FootageQuery, _ sample: FootageSample) -> (Double, String)? {
+        guard !query.concepts.isEmpty else { return nil }
         var best = 0.0, names: [(String, Float)] = []
-        var labels = sample.labels
-        if sample.faces > 0 { labels[faceLabel] = 0.9 }
+        let hasFace = sample.faces > 0
         for (id, weight) in query.concepts {
-            guard let confidence = labels[id], confidence >= minimumConfidence else { continue }
+            let confidence: Float? = (id == faceLabel && hasFace) ? 0.9 : sample.labels[id]
+            guard let confidence, confidence >= minimumConfidence else { continue }
             best = max(best, weight * Double(confidence)); names.append((id, confidence))
         }
         guard best > 0 else { return nil }

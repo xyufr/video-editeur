@@ -920,15 +920,21 @@ final class TimelineView: NSView {
             if music.id == selectedMusic { NSColor.white.setStroke(); let border=NSBezierPath(rect:r.insetBy(dx:1,dy:1)); border.lineWidth=2; border.stroke() }
         }
         if !searchHits.isEmpty {
-            let mark=NSColor.systemYellow
+            let placementIDs=Set(renderPlacements.map(\.clip.id))
+            var bands: [CGRect]=[], tiles: [CGRect]=[]
             for hit in searchHits {
                 let band=CGRect(x:x(hit.start),y:24,width:max(3,x(hit.end)-x(hit.start)),height:4)
-                if band.intersects(dirtyRect) { mark.setFill(); band.fill() }
-                guard let id=hit.clipID,renderPlacements.contains(where:{ $0.clip.id == id }) else { continue }
+                if band.intersects(dirtyRect) { bands.append(band) }
+                guard let id=hit.clipID,placementIDs.contains(id) else { continue }
                 let tile=CGRect(x:band.minX,y:rowYForClip(id),width:band.width,height:videoHeight)
-                guard tile.intersects(dirtyRect) else { continue }
-                mark.withAlphaComponent(0.22).setFill(); tile.fill()
-                mark.setStroke(); let edge=NSBezierPath(rect:tile.insetBy(dx:0.5,dy:0.5)); edge.lineWidth=1; edge.stroke()
+                if tile.intersects(dirtyRect) { tiles.append(tile) }
+            }
+            let mark=NSColor.systemYellow
+            if !bands.isEmpty { mark.setFill(); cgContext?.fill(bands) }
+            if !tiles.isEmpty {
+                mark.withAlphaComponent(0.22).setFill(); cgContext?.fill(tiles)
+                mark.setStroke()
+                for tile in tiles { let edge=NSBezierPath(rect:tile.insetBy(dx:0.5,dy:0.5)); edge.lineWidth=1; edge.stroke() }
             }
         }
         if let index=dropIndex,index>=0 {

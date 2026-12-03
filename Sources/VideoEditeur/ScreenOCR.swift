@@ -39,49 +39,70 @@ enum ScreenOCR {
         let source=try sourceProject(project)
         let edited=try EditedAsset(project:source,color:.sdr,subtitles:false)
         let generator=AVAssetImageGenerator(asset:edited.asset); generator.videoComposition=edited.video
+        // Avoid rendering 4K frames when the cropped region alone exceeds the OCR width cap.
+        let regionWidth=edited.size.width*region.width
+        if regionWidth > ScreenSubtitles.maxWidth {
+            let scale=ScreenSubtitles.maxWidth/regionWidth
+            generator.maximumSize=CGSize(width:ceil(edited.size.width*scale),height:ceil(edited.size.height*scale))
+        }
         let tolerance=CMTime(value:60,timescale:1000)
         generator.requestedTimeToleranceBefore=tolerance; generator.requestedTimeToleranceAfter=tolerance
         let duration=project.duration
+        let placements=project.placements
         // Only times where the main track shows a clip (gaps are black).
-        let times=stride(from:Int64(0),to:duration,by:Int(ScreenSubtitles.interval)).map { $0 }.filter { t in project.placements.contains { $0.start <= t && t < $0.end } }
+        let times=stride(from:Int64(0),to:duration,by:Int(ScreenSubtitles.interval)).filter { t in placements.contains { $0.start <= t && t < $0.end } }
         guard !times.isEmpty else { return Scan(cues:[],textTop:nil) }
         let size=ScreenSubtitles.frameSize(videoWidth:edited.size.width,videoHeight:edited.size.height,region:region)
         let (width,height)=size
-        var rgba=[UInt8](repeating:0,count:width*height*4), previous: [UInt8]?, previousText=""
-        var gray=[UInt8](repeating:0,count:width*height)
+        let rgbaCount=width*height*4
+        let bufA=UnsafeMutablePointer<UInt8>.allocate(capacity:rgbaCount)
+        let bufB=UnsafeMutablePointer<UInt8>.allocate(capacity:rgbaCount)
+        defer { bufA.deallocate(); bufB.deallocate() }
         let rgbSpace=CGColorSpace(name:CGColorSpace.sRGB)!, graySpace=CGColorSpaceCreateDeviceGray()
+        guard let ctxA=CGContext(data:bufA,width:width,height:height,bitsPerComponent:8,bytesPerRow:width*4,space:rgbSpace,bitmapInfo:CGImageAlphaInfo.noneSkipLast.rawValue),
+              let ctxB=CGContext(data:bufB,width:width,height:height,bitsPerComponent:8,bytesPerRow:width*4,space:rgbSpace,bitmapInfo:CGImageAlphaInfo.noneSkipLast.rawValue) else {
+            return Scan(cues:[],textTop:nil)
+        }
+        ctxA.interpolationQuality = .high; ctxB.interpolationQuality = .high
+        var curBuf=bufA, prevBuf=bufB
+        var curCtx=ctxA, prevCtx=ctxB
+        var hasPrevious=false, previousText=""
+        var gray=[UInt8](repeating:0,count:width*height)
         let inks=ScreenSubtitles.InkChoice()
-        var samples: [(time: Int64, text: String)]=[], tops: [Double]=[]
+        var samples: [(time: Int64, text: String)]=[]; samples.reserveCapacity(times.count)
+        var tops: [Double]=[]
         func readInk(_ ink: ScreenSubtitles.Ink) -> (text: String, top: Double?) {
-            rgba.withUnsafeBufferPointer { src in gray.withUnsafeMutableBufferPointer { dst in
-                ScreenSubtitles.prepare(src.baseAddress!,count:width*height,into:dst.baseAddress!,ink:ink)
-            } }
+            gray.withUnsafeMutableBufferPointer { dst in
+                ScreenSubtitles.prepare(curBuf,count:width*height,into:dst.baseAddress!,ink:ink)
+            }
             guard let provider=CGDataProvider(data:Data(gray) as CFData),
                   let image=CGImage(width:width,height:height,bitsPerComponent:8,bitsPerPixel:8,bytesPerRow:width,space:graySpace,bitmapInfo:CGBitmapInfo(rawValue:0),
                                     provider:provider,decode:nil,shouldInterpolate:false,intent:.defaultIntent) else { return ("",nil) }
             let cleaned=ScreenSubtitles.clean(read(image,language),language,edges:region.filtersEdges)
             return (cleaned.text,cleaned.top)
         }
+        let drawRect=CGRect(x:0,y:0,width:width,height:height)
         for (index,time) in times.enumerated() {
             if isCancelled() { throw SubtitleError.invalid(L("任务已取消")) }
-            guard let frame=try? generator.copyCGImage(at:CMTime(value:time,timescale:1000),actualTime:nil) else { samples.append((time,"")); continue }
-            // Crop the region of the rendered picture and scale it into the OCR buffer.
-            let fw=Double(frame.width), fh=Double(frame.height)
-            let crop=CGRect(x:region.x*fw,y:region.y*fh,width:region.width*fw,height:region.height*fh).integral
-            guard let cropped=frame.cropping(to:crop),
-                  let context=CGContext(data:&rgba,width:width,height:height,bitsPerComponent:8,bytesPerRow:width*4,space:rgbSpace,bitmapInfo:CGImageAlphaInfo.noneSkipLast.rawValue) else { samples.append((time,"")); continue }
-            context.interpolationQuality = .high
-            context.draw(cropped,in:CGRect(x:0,y:0,width:width,height:height))
-            // A region that has not changed keeps the previous text without another OCR pass.
-            let text: String
-            if let previous, same(previous,rgba) { text=previousText }
-            else {
-                let reading=inks.read(language,readInk)
-                text=reading.text
-                if let top=reading.top, !text.isEmpty { tops.append(region.fromBottom(top)) }
-                previous=rgba; previousText=text
+            autoreleasepool {
+                guard let frame=try? generator.copyCGImage(at:CMTime(value:time,timescale:1000),actualTime:nil) else { samples.append((time,"")); return }
+                // Crop the region of the rendered picture and scale it into the OCR buffer.
+                let fw=Double(frame.width), fh=Double(frame.height)
+                let crop=CGRect(x:region.x*fw,y:region.y*fh,width:region.width*fw,height:region.height*fh).integral
+                guard let cropped=frame.cropping(to:crop) else { samples.append((time,"")); return }
+                curCtx.draw(cropped,in:drawRect)
+                // A region that has not changed keeps the previous text without another OCR pass.
+                let text: String
+                if hasPrevious, same(prevBuf,curBuf,count:rgbaCount) { text=previousText }
+                else {
+                    let reading=inks.read(language,readInk)
+                    text=reading.text
+                    if let top=reading.top, !text.isEmpty { tops.append(region.fromBottom(top)) }
+                    swap(&curBuf,&prevBuf); swap(&curCtx,&prevCtx)
+                    hasPrevious=true; previousText=text
+                }
+                samples.append((time,text))
             }
-            samples.append((time,text))
             if index%15 == 0 { status(L("识别画面字幕 · {0}%",[String(index*100/max(1,times.count))])) }
         }
         return Scan(cues:ScreenSubtitles.group(samples,language:language,duration:duration),textTop:ScreenSubtitles.textTop(tops))
@@ -89,8 +110,17 @@ enum ScreenOCR {
 
     /// Mean absolute difference over a sparse grid of bytes; below ~1.5 levels the region shows the same text.
     static func same(_ a: [UInt8],_ b: [UInt8]) -> Bool {
+        guard a.count == b.count else { return false }
+        return a.withUnsafeBufferPointer { ap in
+            b.withUnsafeBufferPointer { bp in
+                guard let pa=ap.baseAddress,let pb=bp.baseAddress else { return false }
+                return same(pa,pb,count:a.count)
+            }
+        }
+    }
+    private static func same(_ a: UnsafePointer<UInt8>,_ b: UnsafePointer<UInt8>,count length: Int) -> Bool {
         var sum=0, count=0, i=0
-        while i < a.count { if i%4 != 3 { sum += abs(Int(a[i])-Int(b[i])); count += 1 }; i += 7 }
+        while i < length { if i&3 != 3 { sum += abs(Int(a[i])-Int(b[i])); count += 1 }; i += 7 }
         return count > 0 && Double(sum) < Double(count)*1.5
     }
 

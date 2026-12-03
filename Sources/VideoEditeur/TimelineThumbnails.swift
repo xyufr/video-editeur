@@ -115,12 +115,35 @@ final class TimelineThumbnailJob {
                     let inv: Float=1/32768
                     var peaks=peakInts.map { Float($0)*inv }
                     if clip.hasSpeedChange {
-                        let bins=min(12000,max(1,Int(ceil(Double(clip.duration)/20))))
-                        peaks=(0..<bins).map { j in
-                            let a=clip.sourceTime(atOffset:Int64(Double(j)*Double(clip.duration)/Double(bins)))-clip.sourceStart
-                            let b=clip.sourceTime(atOffset:Int64(Double(j+1)*Double(clip.duration)/Double(bins)))-clip.sourceStart
-                            let lo=min(count-1,Int(Double(a)/1000*scale)),hi=min(count-1,max(lo,Int(Double(b)/1000*scale)-1))
-                            return peaks[lo...hi].max() ?? 0
+                        let segments=clip.speedSegments
+                        let totalDuration=clip.duration
+                        let bins=min(12000,max(1,Int(ceil(Double(totalDuration)/20))))
+                        if !segments.isEmpty && totalDuration>0 {
+                            var remapped=[Float](repeating:0,count:bins)
+                            var segIdx=0
+                            var segElapsed: Int64=0
+                            let binStep=Double(totalDuration)/Double(bins)
+                            func sourceOffset(at timelineOffset: Int64) -> Int64 {
+                                while segIdx+1<segments.count && timelineOffset>=segElapsed+segments[segIdx].duration {
+                                    segElapsed+=segments[segIdx].duration; segIdx+=1
+                                }
+                                let s=segments[segIdx]
+                                if timelineOffset>=segElapsed+s.duration { return clip.sourceEnd-clip.sourceStart }
+                                let inside=Double(max(0,timelineOffset-segElapsed))*Double(s.sourceEnd-s.sourceStart)/Double(s.duration)
+                                return min(s.sourceEnd,s.sourceStart+Int64(inside.rounded()))-clip.sourceStart
+                            }
+                            var prevSource=sourceOffset(at:0)
+                            let msScale=scale/1000
+                            for j in 0..<bins {
+                                let nextSource=sourceOffset(at:Int64(Double(j+1)*binStep))
+                                let lo=min(count-1,max(0,Int(Double(prevSource)*msScale)))
+                                let hi=min(count-1,max(lo,Int(Double(nextSource)*msScale)-1))
+                                var best: Float=0
+                                for idx in lo...hi { let v=peaks[idx]; if v>best { best=v } }
+                                remapped[j]=best
+                                prevSource=nextSource
+                            }
+                            peaks=remapped
                         }
                     }
                     update(entry.key,peaks)
