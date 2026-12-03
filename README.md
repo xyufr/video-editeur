@@ -14,6 +14,18 @@ Open the packaged application at `dist/VideoEditeur.app`, or run:
 open dist/VideoEditeur.app
 ```
 
+### First launch of a downloaded copy
+
+After downloading `VideoEditeur.app.zip` from a GitHub release and unzipping it, the first launch shows “Apple could not verify “VideoEditeur” is free of malware…”. The app is only ad-hoc signed and not notarized by Apple; nothing is wrong with it. Click **Done** (not **Move to Bin**), then:
+
+1. Open **System Settings › Privacy & Security** and scroll down to **Security**.
+2. Next to “"VideoEditeur" was blocked to protect your Mac.”, click **Open Anyway**.
+3. Enter your password and click **Open** in the dialog that follows. From then on it opens normally.
+
+![System Settings › Privacy & Security › Open Anyway](Assets/Photo/open-anyway.png)
+
+Since macOS 15, right-click › Open no longer bypasses this check. It is needed once per Mac, and may be needed again after updating to a new version.
+
 To rebuild, use macOS 13+ and Swift 5.10+ with Command Line Tools installed:
 
 ```sh

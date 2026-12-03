@@ -14,6 +14,18 @@ Swift + AppKit 原生 macOS 多视频剪辑与中英法字幕编辑器。深色�
 open dist/VideoEditeur.app
 ```
 
+### 下载的应用首次打开
+
+从 GitHub Release 下载 `VideoEditeur.app.zip` 并解压后，第一次打开会提示 “Apple 无法验证 “VideoEditeur” 是否包含恶意软件”。这是因为应用只做了本机 ad-hoc 签名、未经 Apple 公证，并非应用有问题。请点 **完成**（不要点 “移到废纸篓”），然后：
+
+1. 打开 **系统设置 › 隐私与安全性**，向下滚动到 **安全性**。
+2. 在 “已阻止使用 “VideoEditeur”，以保护 Mac” 一行点 **仍要打开**。
+3. 输入密码，在随后的对话框中点 **打开**。之后可正常双击启动。
+
+![系统设置 › 隐私与安全性 › 仍要打开](Assets/Photo/open-anyway.png)
+
+macOS 15 起，右键 › 打开不再能跳过此检查。只在每台 Mac 上第一次需要；更新到新版本后可能需要再操作一次。
+
 重新构建（macOS 13+，Swift 5.10+，仅需 Command Line Tools）：
 
 ```sh
