@@ -7,10 +7,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     var pendingURL: URL?
     let editor=EditorController()
     func applicationDidFinishLaunching(_ notification: Notification) {
-        NSApp.appearance=NSAppearance(named:.darkAqua)
+        Theme.apply()
         window=NSWindow(contentRect:NSRect(x:0,y:0,width:1440,height:900),styleMask:[.titled,.closable,.miniaturizable,.resizable],backing:.buffered,defer:false)
         window.delegate=self
-        window.title=L("字幕工坊 · Video Éditeur"); window.minSize=NSSize(width:EditorController.minimumWindowWidth,height:760); window.contentViewController=editor; window.center(); window.makeKeyAndOrderFront(nil)
+        window.title=L("字幕工坊 · Video Éditeur"); window.minSize=NSSize(width:EditorController.minimumWindowWidth,height:760); window.contentViewController=editor; window.backgroundColor=Theme.palette.window; window.center(); window.makeKeyAndOrderFront(nil)
         let main=NSMenu()
         func menu(_ title: String) -> NSMenu { let item=NSMenuItem(); item.title=title; let submenu=NSMenu(title:title); item.submenu=submenu; main.addItem(item); return submenu }
         func item(_ menu: NSMenu,_ title: String,_ action: Selector,_ key: String,_ target: AnyObject?,shift: Bool=false) { let i=NSMenuItem(title:title,action:action,keyEquivalent:key); i.target=target; if shift { i.keyEquivalentModifierMask=[.command,.shift] }; menu.addItem(i) }
@@ -49,11 +49,26 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         ai.addItem(.separator())
         item(ai,L("允许 MCP 连接"),#selector(EditorController.toggleMCP(_:)),"",editor); ai.items.last?.state=AgentBridge.isEnabled ? .on : .off
         item(ai,L("MCP 连接说明…"),#selector(EditorController.showMCPSetup),"",editor)
+        let appearance=menu(L("外观"))
+        let themeItem=NSMenuItem(title:L("颜色主题"),action:nil,keyEquivalent:""); themeItem.submenu=Theme.makeMenu(target:self,action:#selector(changeColorTheme(_:))); appearance.addItem(themeItem)
+        appearance.addItem(.separator())
+        item(appearance,L("素材面板"),#selector(EditorController.toggleMediaPanel),"1",editor)
+        item(appearance,L("属性面板"),#selector(EditorController.toggleInspectorPanel),"2",editor)
+        item(appearance,L("时间轴面板"),#selector(EditorController.toggleTimelinePanel),"3",editor)
+        // "Use System Setting" follows the macOS light/dark switch while the app runs.
+        DistributedNotificationCenter.default().addObserver(forName:Notification.Name("AppleInterfaceThemeChangedNotification"),object:nil,queue:.main) { _ in
+            if Theme.savedID == Theme.systemID { Theme.apply() }
+        }
         let playback=menu(L("播放")); item(playback,L("播放 / 暂停（空格）"),#selector(EditorController.togglePlay),"",editor)
         let windowMenu=menu(L("窗口")); item(windowMenu,L("最小化"),#selector(NSWindow.miniaturize(_:)),"m",nil); NSApp.windowsMenu=windowMenu
         NSApp.mainMenu=main; NSApp.activate(ignoringOtherApps:true)
         if AgentBridge.isEnabled { do { try editor.startAgentBridge() } catch { editor.statusLabel.stringValue=error.localizedDescription } }
         if let url=pendingURL { DispatchQueue.main.async { self.editor.openProject(url) }; pendingURL=nil }
+    }
+    @objc func changeColorTheme(_ sender: NSMenuItem) {
+        guard let id=sender.representedObject as? String else { return }
+        Theme.select(id)
+        for item in sender.menu?.items ?? [] { item.state=(item.representedObject as? String) == id ? .on : .off }
     }
     @objc func changeInterfaceLanguage(_ sender: NSMenuItem) {
         guard let code=sender.representedObject as? String else { return }

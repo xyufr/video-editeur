@@ -47,7 +47,7 @@ Default French subtitles use Avenir Next Condensed at size 70, with white text a
 - Subtitle language rows and text tracks have the same lock and eye buttons as video tracks, under the track name. A locked row cannot be moved, trimmed, retyped, restyled, added to, or deleted (a selected cue shows only its outline); video edits still remap its timing. The eye hides the row: a hidden subtitle language or text track is left out of the preview and export. Hidden rows stay dimmed on the timeline. Lock and visibility are saved with the project (older projects open unlocked and visible) and support undo.
 - **Delete** or **Fn+Delete** removes the selected subtitle or text clip. Inside text or property fields, it deletes characters instead.
 - **Space** toggles playback. Holding it down toggles only once. It remains a normal space in text fields and does not control playback from dialogs or other windows.
-- The top **Media / Timeline / Subtitle Properties** controls independently show or hide panels. Drag the horizontal divider to resize the preview and timeline; drag the vertical dividers to resize side panels. Double-click a divider to restore its default size. Panel sizes and visibility persist across launches.
+- **Appearance → Media panel / Inspector panel / Timeline panel** (`⌘1` / `⌘2` / `⌘3`) show or close each panel; side panels also have pin and ✕ buttons. Drag the horizontal divider to resize the preview and timeline; drag the vertical dividers to resize side panels. Double-click a divider to restore its default size. Panel sizes and visibility persist across launches.
 
 Use **New** (`⌘N`, or File → New Project) for a blank project. This clears media, subtitles, text tracks, preview, playhead, and undo history. Unsaved work prompts you to save, discard, or cancel; cancelling a save does not clear the project. Source files and saved projects are not deleted. Finish or cancel generation/export before starting a new project.
 
@@ -283,6 +283,14 @@ Subtitle translation and AI editing use one AI account: Claude or Codex, through
 Chinese is the default regardless of the macOS language. Choose **中文 / English** under the app's interface-language menu or in settings, then restart the app. The choice persists.
 
 English covers app menus, panels, editing controls, generation progress, and application errors. Native file dialogs follow macOS. Interface language does not translate existing subtitles, project names, or paths, and does not change the generation language selection.
+
+## Colour themes
+
+**Appearance → Color Theme** switches the interface colours at once and remembers the choice: Dark (default) and Light; the light-based Sunny Day, Mango Paradise, Icy Mint, Cool Breeze, Bubblegum and Silky Pink; the dark-based Juicy Plum, Moonlight Glow, Mystical Forest, Spicy Red and Cool Slate; and **Use System Setting**, which follows the macOS light / dark appearance. The window background carries the theme colour, panels and the timeline are lightly tinted, and selection marks, segmented controls and highlights use the theme accent. Themes match the Windows edition and do not affect the video preview or exported video.
+
+## Panels
+
+The media panel on the left and the inspector on the right have two title-bar buttons, like Visual Studio tool windows: the pin (**Auto Hide**) folds the panel into a narrow vertical tab at the window edge, click the tab to bring it back; ✕ (**Close**) hides it, reopen it with **Appearance → Media panel / Inspector panel** (`⌘1` / `⌘2`). Panel widths are kept and the panel states are remembered.
 
 ## Local dependencies and project data
 

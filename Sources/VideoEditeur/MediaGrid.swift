@@ -60,7 +60,7 @@ final class MediaCard: NSButton, NSDraggingSource {
             accent.setStroke(); let outline=NSBezierPath(roundedRect:box.insetBy(dx:1,dy:1),xRadius:5,yRadius:5); outline.lineWidth=2; outline.stroke()
         }
         let paragraph=NSMutableParagraphStyle(); paragraph.lineBreakMode = .byTruncatingTail
-        (filename as NSString).draw(in:CGRect(x:2,y:1,width:bounds.width-4,height:18),withAttributes:[.font:NSFont.systemFont(ofSize:11),.foregroundColor:picked ? NSColor.white : muted,.paragraphStyle:paragraph])
+        (filename as NSString).draw(in:CGRect(x:2,y:1,width:bounds.width-4,height:18),withAttributes:[.font:NSFont.systemFont(ofSize:11),.foregroundColor:picked ? themeText : muted,.paragraphStyle:paragraph])
     }
 }
 /// Shared validation for Finder file drops in the library and timeline.

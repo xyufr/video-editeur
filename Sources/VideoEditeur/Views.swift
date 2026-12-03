@@ -2,9 +2,11 @@ import AppKit
 import AVKit
 import SubtitleCore
 
-let accent=NSColor(srgbRed:0.10,green:0.83,blue:0.80,alpha:1)
-let panelColor=NSColor(srgbRed:0.115,green:0.125,blue:0.14,alpha:1)
-let muted=NSColor(srgbRed:0.55,green:0.59,blue:0.64,alpha:1)
+let accent=Theme.color { $0.accent }
+let panelColor=Theme.color { $0.panel }
+let muted=Theme.color { $0.muted }
+/// Foreground ink of the theme (white on dark themes), for overlays drawn on panels and the timeline.
+let themeText=Theme.color { $0.text }
 func label(_ text: String, size: CGFloat = 12, color: NSColor = .labelColor, bold: Bool = false) -> NSTextField {
     let l=NSTextField(labelWithString:text); l.font=bold ? .systemFont(ofSize:size,weight:.semibold) : .systemFont(ofSize:size); l.textColor=color; return l
 }
@@ -40,7 +42,7 @@ final class PanelDivider: NSView {
     required init?(coder:NSCoder) { fatalError() }
     override func resetCursorRects() { addCursorRect(bounds,cursor:isVertical ? .resizeLeftRight : .resizeUpDown) }
     override func draw(_ dirtyRect:NSRect) {
-        NSColor.white.withAlphaComponent(0.35).setFill()
+        themeText.withAlphaComponent(0.35).setFill()
         let grip=isVertical ? CGRect(x:bounds.midX-1.5,y:bounds.midY-24,width:3,height:48) : CGRect(x:bounds.midX-24,y:bounds.midY-1.5,width:48,height:3)
         NSBezierPath(roundedRect:grip,xRadius:1.5,yRadius:1.5).fill()
     }
@@ -685,7 +687,7 @@ final class TimelineView: NSView {
         }
     }
     override func draw(_ dirtyRect: NSRect) {
-        NSColor(srgbRed:0.08,green:0.09,blue:0.105,alpha:1).setFill(); dirtyRect.fill()
+        Theme.palette.timeline.setFill(); dirtyRect.fill()
         let subLanguages=project.subtitleLanguages
         let subCount=subtitleTracksRequested || project.cues.contains(where: { $0.trackID == nil }) ? subLanguages.count : 0
         let tracks=project.tracks
@@ -720,7 +722,7 @@ final class TimelineView: NSView {
         for row in selectedRows {
             let band=CGRect(x:leading,y:row.lowerBound,width:bounds.width-leading,height:row.upperBound-row.lowerBound)
             if band.intersects(dirtyRect) {
-                NSColor.white.withAlphaComponent(0.04).setFill(); band.fill()
+                themeText.withAlphaComponent(0.04).setFill(); band.fill()
             }
         }
         let paragraph=NSMutableParagraphStyle(); paragraph.lineBreakMode = .byTruncatingTail
@@ -731,18 +733,18 @@ final class TimelineView: NSView {
             (s as NSString).draw(in:rect,withAttributes:[.font:size == 11 ? mono11 : mono10,.foregroundColor:color,.paragraphStyle:paragraph])
         }
         if dirtyRect.minX < leading {
-            NSColor(srgbRed:0.10,green:0.11,blue:0.127,alpha:1).setFill(); CGRect(x:0,y:0,width:leading-2,height:bounds.height).fill()
-            NSColor.white.withAlphaComponent(0.06).setFill(); CGRect(x:leading-2,y:0,width:1,height:bounds.height).fill()
+            Theme.palette.timelineHeader.setFill(); CGRect(x:0,y:0,width:leading-2,height:bounds.height).fill()
+            themeText.withAlphaComponent(0.06).setFill(); CGRect(x:leading-2,y:0,width:1,height:bounds.height).fill()
             func header(_ title: String, row: CGFloat, height: CGFloat, color: NSColor, buttons: Bool, dimmed: Bool=false) {
                 let card=headerCard(row:row,height:height)
                 guard card.intersects(dirtyRect) else { return }
                 let selected=selectedRows.contains { abs($0.lowerBound-row)<6 }
-                (selected ? accent.withAlphaComponent(0.16) : NSColor.white.withAlphaComponent(0.035)).setFill()
+                (selected ? accent.withAlphaComponent(0.16) : themeText.withAlphaComponent(0.035)).setFill()
                 NSBezierPath(roundedRect:card,xRadius:6,yRadius:6).fill()
                 if selected { accent.setFill(); NSBezierPath(roundedRect:CGRect(x:card.minX,y:card.minY+6,width:3,height:card.height-12),xRadius:1.5,yRadius:1.5).fill() }
                 let top=headerContentTop(row:row,height:height,buttons:buttons)
                 color.withAlphaComponent(dimmed ? 0.4 : 1).setFill(); NSBezierPath(ovalIn:CGRect(x:card.minX+8,y:top+4.5,width:6,height:6)).fill()
-                let label=NSColor.white.withAlphaComponent(selected ? 1 : dimmed ? 0.4 : 0.8)
+                let label=Theme.palette.text.withAlphaComponent(selected ? 1 : dimmed ? 0.4 : 0.8)
                 (title as NSString).draw(in:CGRect(x:card.minX+19,y:top,width:card.width-23,height:15),withAttributes:[.font:headerFont,.foregroundColor:label,.paragraphStyle:paragraph])
             }
             let videoColor=NSColor(srgbRed:0.20,green:0.77,blue:0.79,alpha:1)
@@ -761,7 +763,7 @@ final class TimelineView: NSView {
         let step: Int = pointsPerSecond > 45 ? 1 : (pointsPerSecond > 15 ? 5 : 10)
         let first=max(0,Int((dirtyRect.minX-leading)/pointsPerSecond)/step*step), last=min(Int(project.timelineExtent/1000)+1,Int((dirtyRect.maxX-leading)/pointsPerSecond)+1)
         if first <= last {
-            let tickColor=NSColor(white:0.23,alpha:1)
+            let tickColor=Theme.palette.grid
             var tickRects: [CGRect]=[]
             tickRects.reserveCapacity((last-first)/step+1)
             for sec in stride(from:first,through:last,by:step) {
@@ -875,7 +877,7 @@ final class TimelineView: NSView {
             seamRects.append(CGRect(x:r.maxX-1,y:r.minY,width:2,height:r.height))
         }
         if !seamRects.isEmpty {
-            NSColor(white:0.08,alpha:1).setFill()
+            Theme.palette.timeline.setFill()
             cgContext?.fill(seamRects)
         }
         // Selection is drawn last so adjoining clips cannot obscure its outline.
@@ -894,7 +896,7 @@ final class TimelineView: NSView {
         if let cue=selectedCue {
             let r=cueRect(cue)
             if r.insetBy(dx:-8,dy:-4).intersects(dirtyRect) {
-                NSColor.white.setStroke()
+                themeText.setStroke()
                 let border=NSBezierPath(roundedRect:r.insetBy(dx:-1,dy:-1),xRadius:4,yRadius:4)
                 border.lineWidth=2; border.stroke()
                 if !project.isLocked(cue) {

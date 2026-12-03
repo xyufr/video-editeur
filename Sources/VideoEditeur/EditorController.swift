@@ -63,18 +63,20 @@ final class EditorController: NSViewController, NSTableViewDataSource, NSTableVi
     /// Not shown: remembers the target text track, following the selected text clip.
     let textTrackChoice=NSPopUpButton()
     let timeline=TimelineView(), timelineScroll=TimelineScrollView()
-    let titleLabel=label(L("字幕工坊"),size:18,bold:true), subtitleLabel=label(L("多语言字幕 · 本地视频工作台"),size:10,color:muted)
     let fileLabel=label(L("尚未导入视频"),size:12,bold:true), statusLabel=label(L("准备就绪"),size:11,color:muted)
     let timeLabel=label("00:00:00 / 00:00:00",size:11,color:accent)
     let playbackSpeedChoice=NSPopUpButton()
     let playbackSpeeds: [Float]=[0.25,0.5,0.75,1,1.25,1.5,2]
     var playbackSpeed: Float { Float(project.speed) }
-    let emptyTitle=label(L("让每一句话，都被看见"),size:24,color:.white,bold:true)
+    let emptyTitle=label(L("让每一句话，都被看见"),size:24,color:themeText,bold:true)
+    let emptyPreview=EmptyPreviewView()
     let emptyHint=label(L("拖入视频，选择语言生成字幕"),size:13,color:muted)
     let progress=NSProgressIndicator(), scrub=NSSlider(), zoom=NSSlider()
     var importButton: ActionButton!, generateButton: ActionButton!, aiButton: ActionButton!, exportButton: ActionButton!, cancelButton: ActionButton!, playButton: ActionButton!
     let languageChoice=NSSegmentedControl(labels:[L("素材"),L("字幕"),L("本地素材库")],trackingMode:.selectOne,target:nil,action:nil)
+    /// Panel visibility (media, timeline, inspector); not shown, driven by the panel buttons and the Appearance menu.
     let panelToggles=NSSegmentedControl(labels:[L("素材"), L("时间轴"), L("字幕属性")],trackingMode:.selectAny,target:nil,action:nil)
+    let mediaTab=PanelTab(), inspectorTab=PanelTab()
     private let panelKeys=["editor.showMedia", "editor.showTimeline", "editor.showInspector"]
     let inspectorScroll=AutoHidingScrollView(), inspector=NSStackView()
     let alignmentChoice=NSSegmentedControl(labels:[L("左"), L("中"), L("右")],trackingMode:.selectOne,target:nil,action:nil)
@@ -129,10 +131,26 @@ final class EditorController: NSViewController, NSTableViewDataSource, NSTableVi
     var styleDragOriginal: Project?
     override var undoManager: UndoManager? { history }
     override func loadView() { view=root; root.frame=NSRect(x:0,y:0,width:1440,height:900); setup() }
-    func setup() {
-        root.wantsLayer=true; root.layer?.backgroundColor=NSColor(srgbRed:0.055,green:0.065,blue:0.078,alpha:1).cgColor
-        for pane in [header,left,center,right,bottom] { pane.wantsLayer=true; pane.layer?.backgroundColor=panelColor.cgColor; pane.layer?.cornerRadius=8; root.addSubview(pane) }
+    /// Layer colours are resolved once, so they are reassigned on every theme switch; drawn views
+    /// use dynamic colours and only need a redraw.
+    func applyThemeColors() {
+        let palette=Theme.palette
+        root.layer?.backgroundColor=palette.window.cgColor
+        for pane in [left,center,right,bottom] { pane.layer?.backgroundColor=palette.panel.cgColor }
         header.layer?.backgroundColor=NSColor.clear.cgColor
+        view.window?.backgroundColor=palette.window
+        for control in [languageChoice,alignmentChoice] { control.selectedSegmentBezelColor=palette.accentFill }
+    }
+    @objc func themeChanged() {
+        applyThemeColors()
+        func redraw(_ v: NSView) { v.needsDisplay=true; v.subviews.forEach(redraw) }
+        for window in NSApp.windows { if let content=window.contentView { redraw(content) } }
+    }
+    func setup() {
+        root.wantsLayer=true
+        for pane in [header,left,center,right,bottom] { pane.wantsLayer=true; pane.layer?.cornerRadius=8; root.addSubview(pane) }
+        applyThemeColors()
+        NotificationCenter.default.addObserver(self,selector:#selector(themeChanged),name:Theme.changed,object:nil)
         importButton=ActionButton(L("导入视频"),symbol:"plus",action:{[weak self] in self?.importVideo()})
         // Text only, so it stays compact; the AI button next to it carries the sparkles.
         generateButton=ActionButton(L("生成字幕"),action:{[weak self] in self?.generate()})
@@ -142,14 +160,15 @@ final class EditorController: NSViewController, NSTableViewDataSource, NSTableVi
         let new=ActionButton(L("新建"),symbol:"doc.badge.plus",action:{[weak self] in self?.newProject()}); new.identifier=NSUserInterfaceItemIdentifier("newProject")
         let save=ActionButton(L("保存"),symbol:"square.and.arrow.down",action:{[weak self] in self?.saveProject()}); save.identifier=NSUserInterfaceItemIdentifier("save")
         let settings=ActionButton("",symbol:"gearshape",action:{[weak self] in self?.showSettings()}); settings.identifier=NSUserInterfaceItemIdentifier("settings")
-        for v in [titleLabel,subtitleLabel,importButton!,generateButton!,aiButton!,exportButton!,new,save,settings] { header.addSubview(v) }
-        panelToggles.target=self; panelToggles.action=#selector(panelsChanged(_:))
-        panelToggles.setAccessibilityLabel(L("面板显示开关"))
-        panelToggles.toolTip=L("点击显示或收起面板；选中表示已展开")
+        for v in [importButton!,generateButton!,aiButton!,exportButton!,new,save,settings] { header.addSubview(v) }
         for index in panelKeys.indices {
             panelToggles.setSelected(UserDefaults.standard.object(forKey:panelKeys[index]) as? Bool ?? true,forSegment:index)
         }
-        header.addSubview(panelToggles)
+        addPanelButtons(to:left,segment:0); addPanelButtons(to:right,segment:2)
+        mediaTab.title=L("素材"); mediaTab.onClick={[weak self] in self?.setAutoHide(0,false)}
+        inspectorTab.title=L("字幕属性"); inspectorTab.onClick={[weak self] in self?.setAutoHide(2,false)}
+        root.addSubview(mediaTab); root.addSubview(inspectorTab)
+        let inspectorTitle=label(L("字幕属性"),size:13,bold:true); inspectorTitle.identifier=NSUserInterfaceItemIdentifier("inspectorTitle"); right.addSubview(inspectorTitle)
         let mediaTitle=label(L("素材 / 字幕"),size:13,bold:true); mediaTitle.frame=NSRect(x:16,y:0,width:220,height:22); mediaTitle.identifier=NSUserInterfaceItemIdentifier("mediaTitle"); left.addSubview(mediaTitle)
         left.addSubview(fileLabel)
         mediaImportButton=ActionButton("",symbol:"plus",action:{[weak self] in if let self { if self.showsLocalLibrary { self.chooseLocalLibraryDirectory() } else { self.appendVideos() } }})
@@ -189,7 +208,7 @@ final class EditorController: NSViewController, NSTableViewDataSource, NSTableVi
             DispatchQueue.main.async { guard let self,self.overlay.eraseMode,self.overlay.eraseRect != nil else { return }; self.applySelectedEraseRegion() }
         }
         overlay.onEraseCancelled={[weak self] in self?.cancelRegionErase(); self?.statusLabel.stringValue=L("已取消区域框选") }
-        center.addSubview(emptyTitle); center.addSubview(emptyHint)
+        center.addSubview(emptyPreview); center.addSubview(emptyTitle); center.addSubview(emptyHint)
         playButton=ActionButton("",symbol:"play.fill",action:{[weak self] in self?.togglePlay()}); center.addSubview(playButton)
         playbackSpeedChoice.addItems(withTitles:playbackSpeeds.map{String(format:"%g×",$0)})
         playbackSpeedChoice.selectItem(at:3); playbackSpeedChoice.target=self; playbackSpeedChoice.action=#selector(playbackSpeedChanged(_:))
@@ -351,6 +370,8 @@ final class EditorController: NSViewController, NSTableViewDataSource, NSTableVi
         for index in panelKeys.indices {
             UserDefaults.standard.set(sender.isSelected(forSegment:index),forKey:panelKeys[index])
         }
+        // Closing a panel also ends auto-hide, so showing it again opens it in full.
+        for (segment,key) in Self.autoHideKeys where !sender.isSelected(forSegment:segment) { UserDefaults.standard.set(false,forKey:key) }
         root.needsLayout=true
         root.layoutSubtreeIfNeeded()
     }
@@ -369,38 +390,46 @@ final class EditorController: NSViewController, NSTableViewDataSource, NSTableVi
     /// English titles are longer; the header row needs a slightly wider window.
     static var minimumWindowWidth: CGFloat { InterfaceLanguage.current == .en ? 1200 : 1160 }
     func layoutEditor() {
-        let w=root.bounds.width,h=root.bounds.height,margin:CGFloat=10,headerH:CGFloat=62,statusH:CGFloat=30
+        let w=root.bounds.width,h=root.bounds.height,margin:CGFloat=10,headerH:CGFloat=36,statusH:CGFloat=30
         let bottomH=max(140,min(timelinePanelHeight,h-350))
         header.frame=NSRect(x:margin,y:h-headerH,width:w-20,height:headerH)
-        titleLabel.frame=NSRect(x:8,y:31,width:230,height:25); subtitleLabel.frame=NSRect(x:9,y:13,width:250,height:15)
-        exportButton.frame=NSRect(x:header.bounds.width-114,y:20,width:110,height:32)
-        // Right to left from Save: AI, Generate Subtitles, Import, New — each as wide as its title needs.
+        exportButton.frame=NSRect(x:header.bounds.width-114,y:2,width:110,height:32)
+        // New and Import sit at the left; right to left from Save: AI, Generate Subtitles.
         func fit(_ b: NSButton,_ minimum: CGFloat,_ maximum: CGFloat) -> CGFloat { min(maximum,max(minimum,ceil(b.fittingSize.width))) }
         var edge=header.bounds.width-242
-        for (button,minimum,maximum) in [(aiButton!,44.0,80.0),(generateButton!,72.0,142.0),(importButton!,80.0,120.0)] as [(NSButton,CGFloat,CGFloat)] {
-            let width=fit(button,minimum,maximum); button.frame=NSRect(x:edge-width,y:20,width:width,height:32); edge-=width+6
+        for (button,minimum,maximum) in [(aiButton!,44.0,80.0),(generateButton!,72.0,142.0)] as [(NSButton,CGFloat,CGFloat)] {
+            let width=fit(button,minimum,maximum); button.frame=NSRect(x:edge-width,y:2,width:width,height:32); edge-=width+6
         }
-        if let new=header.subviews.first(where:{$0.identifier?.rawValue == "newProject"}) as? NSButton { let width=fit(new,60,80); new.frame=NSRect(x:edge-width,y:20,width:width,height:32) }
-        header.subviews.first{$0.identifier?.rawValue == "save"}?.frame=NSRect(x:header.bounds.width-237,y:20,width:74,height:32)
-        header.subviews.first{$0.identifier?.rawValue == "settings"}?.frame=NSRect(x:header.bounds.width-160,y:20,width:40,height:32)
-        panelToggles.frame=NSRect(x:270,y:22,width:262,height:28)
-        left.isHidden = !panelToggles.isSelected(forSegment:0)
-        right.isHidden = !panelToggles.isSelected(forSegment:2)
+        var leading:CGFloat=0
+        if let new=header.subviews.first(where:{$0.identifier?.rawValue == "newProject"}) as? NSButton { let width=fit(new,60,80); new.frame=NSRect(x:leading,y:2,width:width,height:32); leading+=width+6 }
+        let importWidth=fit(importButton,80,120); importButton.frame=NSRect(x:leading,y:2,width:importWidth,height:32)
+        header.subviews.first{$0.identifier?.rawValue == "save"}?.frame=NSRect(x:header.bounds.width-237,y:2,width:74,height:32)
+        header.subviews.first{$0.identifier?.rawValue == "settings"}?.frame=NSRect(x:header.bounds.width-160,y:2,width:40,height:32)
+        left.isHidden = !isPanelShown(0)
+        right.isHidden = !isPanelShown(2)
+        mediaTab.isHidden = !isAutoHidden(0); inspectorTab.isHidden = !isAutoHidden(2)
         bottom.isHidden = !panelToggles.isSelected(forSegment:1)
         panelDivider.isHidden=bottom.isHidden
         panelDivider.frame=NSRect(x:margin,y:statusH+bottomH,width:w-2*margin,height:10)
-        let y=statusH+(bottom.isHidden ? 0 : bottomH+10), paneH=max(240,h-headerH-y-8)
-        let available=w-2*margin-320-(left.isHidden ? 0 : 8)-(right.isHidden ? 0 : 8)
+        let y=statusH+(bottom.isHidden ? 0 : bottomH+10), paneH=max(240,h-headerH-y-4)
+        // An auto-hidden panel leaves a narrow tab at its window edge.
+        let tabSpace=Self.panelTabWidth+8
+        let leftTab:CGFloat=mediaTab.isHidden ? 0 : tabSpace, rightTab:CGFloat=inspectorTab.isHidden ? 0 : tabSpace
+        let available=w-2*margin-320-(left.isHidden ? 0 : 8)-(right.isHidden ? 0 : 8)-leftTab-rightTab
         let rightW=max(300,min(propertyPanelWidth,available-(left.isHidden ? 0 : 250)))
         let leftW=max(250,min(mediaPanelWidth,available-(right.isHidden ? 0 : rightW)))
         leftDivider.isHidden=left.isHidden; rightDivider.isHidden=right.isHidden
         leftDivider.frame=NSRect(x:margin+leftW,y:y,width:8,height:paneH)
         rightDivider.frame=NSRect(x:w-margin-rightW-8,y:y,width:8,height:paneH)
-        let leftSpace:CGFloat=left.isHidden ? 0 : leftW+8
-        let rightSpace:CGFloat=right.isHidden ? 0 : rightW+8
+        let leftSpace:CGFloat=left.isHidden ? leftTab : leftW+8
+        let rightSpace:CGFloat=right.isHidden ? rightTab : rightW+8
+        mediaTab.frame=NSRect(x:margin,y:y,width:Self.panelTabWidth,height:min(paneH,160)).offsetBy(dx:0,dy:max(0,paneH-160))
+        inspectorTab.frame=NSRect(x:w-margin-Self.panelTabWidth,y:y,width:Self.panelTabWidth,height:min(paneH,160)).offsetBy(dx:0,dy:max(0,paneH-160))
         left.frame=NSRect(x:margin,y:y,width:leftW,height:paneH); right.frame=NSRect(x:w-margin-rightW,y:y,width:rightW,height:paneH)
         center.frame=NSRect(x:margin+leftSpace,y:y,width:w-2*margin-leftSpace-rightSpace,height:paneH)
-        left.subviews.first{$0.identifier?.rawValue == "mediaTitle"}?.frame=NSRect(x:16,y:paneH-37,width:220,height:22)
+        left.subviews.first{$0.identifier?.rawValue == "mediaTitle"}?.frame=NSRect(x:16,y:paneH-37,width:max(0,leftW-80),height:22)
+        right.subviews.first{$0.identifier?.rawValue == "inspectorTitle"}?.frame=NSRect(x:16,y:paneH-37,width:max(0,rightW-80),height:22)
+        layoutPanelButtons(in:left,top:paneH-38); layoutPanelButtons(in:right,top:paneH-38)
         fileLabel.frame=NSRect(x:16,y:paneH-65,width:leftW-32,height:21); fileLabel.lineBreakMode = .byTruncatingMiddle
         tableScroll.frame=NSRect(x:8,y:showsGrid ? 53 : 85,width:leftW-16,height:paneH-(showsGrid ? 127 : 159))
         mediaImportButton.frame=NSRect(x:12,y:paneH-64,width:30,height:26)
@@ -414,6 +443,7 @@ final class EditorController: NSViewController, NSTableViewDataSource, NSTableVi
         left.subviews.first{$0.identifier?.rawValue == "delete"}?.frame=NSRect(x:110,y:47,width:34,height:30)
         let cw=center.bounds.width
         preview.frame=NSRect(x:10,y:80,width:cw-20,height:max(100,paneH-90)); overlay.frame=preview.frame; coverPoster.frame=preview.frame
+        emptyPreview.frame=preview.frame
         emptyTitle.frame=NSRect(x:20,y:paneH/2+6,width:cw-40,height:35); emptyTitle.alignment = .center
         emptyHint.frame=NSRect(x:20,y:paneH/2-26,width:cw-40,height:24); emptyHint.alignment = .center
         playButton.frame=NSRect(x:14,y:10,width:38,height:30)
@@ -422,7 +452,7 @@ final class EditorController: NSViewController, NSTableViewDataSource, NSTableVi
         center.subviews.first{$0.identifier?.rawValue == "regionErase"}?.frame=NSRect(x:cw-130,y:17,width:116,height:30)
         coverButton?.frame=NSRect(x:cw-224,y:17,width:88,height:30)
         scrub.frame=NSRect(x:14,y:62,width:cw-28,height:14)
-        inspectorScroll.frame=right.bounds.insetBy(dx:14,dy:16)
+        inspectorScroll.frame=NSRect(x:14,y:16,width:max(0,rightW-28),height:max(0,paneH-60))
         inspectorScroll.tile()
         // Use the actual clip width: traditional scrollbars occupy layout space.
         inspector.frame.size.width=max(0,inspectorScroll.contentSize.width-8)
@@ -466,11 +496,11 @@ final class EditorController: NSViewController, NSTableViewDataSource, NSTableVi
             control.target=self; control.action=#selector(inspectorChanged(_:))
             (control as? NSTextField)?.delegate=self
         }
-        add(label(L("字幕属性"),size:15,bold:true),height:24); add(selectionLabel,height:20); heading(L("文本内容"))
+        add(selectionLabel,height:20); heading(L("文本内容"))
         let scroll=TextEditorScrollView(); scroll.scrollerStyle = .overlay; scroll.autohidesScrollers=true; scroll.contentView=TextEditorClipView(); scroll.borderType = .bezelBorder; scroll.hasVerticalScroller=true; scroll.hasHorizontalScroller=false; scroll.documentView=textEditor
         textEditor.frame=NSRect(x:0,y:0,width:242,height:94); textEditor.minSize=NSSize(width:0,height:94); textEditor.maxSize=NSSize(width:CGFloat.greatestFiniteMagnitude,height:10000); textEditor.autoresizingMask=[.width]
         textEditor.isVerticallyResizable=true; textEditor.isHorizontallyResizable=false; textEditor.textContainer?.widthTracksTextView=true; textEditor.textContainerInset=NSSize(width:12,height:8); textEditor.textContainer?.lineFragmentPadding=0
-        textEditor.font = .systemFont(ofSize:14); textEditor.backgroundColor=NSColor(white:0.09,alpha:1); textEditor.textColor = .white; textEditor.isRichText=false; textEditor.delegate=self; add(scroll,height:98)
+        textEditor.font = .systemFont(ofSize:14); textEditor.backgroundColor=Theme.color { $0.input }; textEditor.textColor=themeText; textEditor.insertionPointColor=themeText; textEditor.isRichText=false; textEditor.delegate=self; add(scroll,height:98)
         heading(L("时间 · 秒")); row(L("开始"),startField); row(L("结束"),endField)
         heading(L("字体与样式"))
         fontChoice.addItems(withTitles:NSFontManager.shared.availableFontFamilies.sorted()); row(L("字体"),fontChoice)
@@ -627,7 +657,7 @@ final class EditorController: NSViewController, NSTableViewDataSource, NSTableVi
         (bottom.subviews.first{$0.identifier?.rawValue == "deleteTrack"} as? NSButton)?.isEnabled = !busy && (!project.cues.isEmpty || !project.allClips.isEmpty || !project.music.isEmpty)
         for v in bottom.subviews where v.identifier?.rawValue == "newText" { (v as? NSButton)?.isEnabled = !busy && project.duration > 0 }
         timeline.project=project; timeline.selectedClip=selectedClip; timeline.selected=selected; timeline.current=current; resizeTimeline()
-        emptyTitle.isHidden = hasTimelineMedia; emptyHint.isHidden=emptyTitle.isHidden
+        emptyTitle.isHidden = hasTimelineMedia; emptyHint.isHidden=emptyTitle.isHidden; emptyPreview.isHidden=emptyTitle.isHidden; preview.isHidden = !hasTimelineMedia
         languageChoice.isEnabled = !busy
         (left.subviews.first{$0.identifier?.rawValue == "delete"})?.isHidden=showsGrid
         (header.subviews.first{$0.identifier?.rawValue == "newProject"} as? NSButton)?.isEnabled = !busy

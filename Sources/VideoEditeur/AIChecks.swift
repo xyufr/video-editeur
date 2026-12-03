@@ -12,7 +12,7 @@ func runAIToolChecks(video: URL?,music: URL?,footage: URL?=nil) throws {
     // Header at the minimum window width: AI sits right of Generate Subtitles, nothing overlaps, titles fit.
     do {
         let probe=EditorController(); probe.view.frame=NSRect(x:0,y:0,width:EditorController.minimumWindowWidth,height:760); probe.view.layoutSubtreeIfNeeded(); probe.layoutEditor()
-        func frames() -> [CGRect] { [probe.panelToggles.frame]+[probe.header.subviews.first { $0.identifier?.rawValue == "newProject" }!,probe.importButton!,probe.generateButton!,probe.aiButton!,probe.header.subviews.first { $0.identifier?.rawValue == "save" }!].map(\.frame) }
+        func frames() -> [CGRect] { [probe.header.subviews.first { $0.identifier?.rawValue == "newProject" }!,probe.importButton!,probe.generateButton!,probe.aiButton!,probe.header.subviews.first { $0.identifier?.rawValue == "save" }!].map(\.frame) }
         for title in [L("生成字幕"),L("继续字幕生成")] {
             probe.generateButton.title=title; probe.layoutEditor()
             let f=frames()
