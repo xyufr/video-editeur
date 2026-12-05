@@ -49,4 +49,6 @@ cat > "$APP/Contents/Info.plist" <<'PLIST'
 </dict></plist>
 PLIST
 codesign --force --sign - "$APP"
+# Files are replaced inside the existing bundle; refresh its own date so Finder shows this build.
+touch "$APP"
 printf 'Built: %s\n' "$APP"
