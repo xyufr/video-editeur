@@ -25,6 +25,10 @@ final class RegionPicker: NSView {
     init(frame: NSRect, region: PictureRegion) { self.region=region.clamped; super.init(frame:frame) }
     required init?(coder: NSCoder) { fatalError() }
     override var isFlipped: Bool { true }
+    // NSAlert panels are movable by their background: without these a drag on the picture moves the dialog instead.
+    override var mouseDownCanMoveWindow: Bool { false }
+    override var isOpaque: Bool { true }
+    override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
     func reset() { region = .default; needsDisplay=true }
 
     /// The picture fitted in the view.

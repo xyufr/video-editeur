@@ -910,3 +910,10 @@ Release 构建通过，65/65 核心检查通过；包含译文占位符一致性
 - 修改：新增 `scripts/package-zip.sh`（默认先构建，`--no-build` 只打包；`ditto -c -k --sequesterRsrc --keepParent`），打包后在临时目录解压，检查可执行权限、签名，并确认不含 `__pycache__`/`.DS_Store`；`.gitignore` 忽略 `dist/*.zip`。`build-app.sh` 每次重新复制 SubtitleSkill 并去掉 `__pycache__`、`.DS_Store`（此前包内带有 `.pyc`）。
 - 已执行：`./scripts/package-zip.sh` 通过（3.1 MB，33 项）；`unzip -Z` 显示 `unx`、`-rwxr-xr-x`；分别用 `unzip` 和“归档实用工具”解压，可执行权限保留、`codesign --verify --strict` 通过。
 - 未执行/限制：未上传到 GitHub Release 再下载验证；应用仍为 ad-hoc 签名、未公证，其他 Mac 首次打开会被拦截（“Apple 无法验证…”）：先尝试打开一次，再到 系统设置 › 隐私与安全性 › 仍要打开；macOS 15 起右键 › 打开不再绕过。
+
+## 2026-12-05 · 识别画面字幕框选无法拖动
+
+- 原因：`NSAlert` 窗口可通过背景拖动，`RegionPicker` 未声明 `mouseDownCanMoveWindow`，在画面上拖动时移动的是对话框，没有画出选框。
+- 修改：`RegionPicker` 设置 `mouseDownCanMoveWindow = false`、`isOpaque = true`、`acceptsFirstMouse`。
+- 已执行：`./scripts/build-app.sh` 通过，已替换桌面副本。
+- 用户在真实窗口中确认可以拖动框选。
