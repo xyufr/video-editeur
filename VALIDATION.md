@@ -917,3 +917,9 @@ Release 构建通过，65/65 核心检查通过；包含译文占位符一致性
 - 修改：`RegionPicker` 设置 `mouseDownCanMoveWindow = false`、`isOpaque = true`、`acceptsFirstMouse`。
 - 已执行：`./scripts/build-app.sh` 通过，已替换桌面副本。
 - 用户在真实窗口中确认可以拖动框选。
+
+## 2026-12-17 · 字幕粗体、斜体与花字
+
+- 修改：`SubtitleStyle` 新增可选 `bold`/`italic`/`effect`/`effectColor`（未设置时不写入 JSON，旧工程不变；`effectColor` 越界时校验拒绝）；`SubtitleRenderer` 选用粗/斜字形，缺字形时合成加粗或倾斜（中文回退字形同样倾斜），并绘制渐变、霓虹发光、立体、双层描边、硬投影；属性面板新增「字形」B/I、「花字」与「花字颜色」。
+- 已执行：`./scripts/check.sh` 158 项通过（新增 JSON 省略/往返与颜色校验 2 项）；`./scripts/build-app.sh` 通过；新增 `--check-subtitle-effects [png]`，法语/中文各 7 种变体及无粗体字体（Chalkduster）的合成加粗全部通过，并人工查看了输出的对比图；`--check-subtitle-alignment` 通过；`./scripts/smoke-media.sh` 通过，`--smoke-export` 第二条中文字幕改为粗斜体 + 霓虹，抽取 2.5 s 导出帧确认效果出现在导出画面中。
+- 未执行/限制：用户当时在全屏 Space，未能在真实窗口中点击 B/I、花字菜单并确认撤销和英文界面布局（仅在空工程/测试工程中截图确认控件出现在属性面板）；未做 HDR 导出抽帧。

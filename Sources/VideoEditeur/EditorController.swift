@@ -86,6 +86,9 @@ final class EditorController: NSViewController, NSTableViewDataSource, NSTableVi
     let textEditor=NSTextView(), fontChoice=NSPopUpButton(), startField=NSTextField(), endField=NSTextField(), sizeField=NSTextField(), widthField=NSTextField(), outlineField=NSTextField(), xField=NSTextField(), yField=NSTextField()
     let textColor=NSColorWell(), outlineColor=NSColorWell(), backgroundColor=NSColorWell(), backgroundEnabled=NSButton(checkboxWithTitle:L("显示背景"),target:nil,action:nil)
     let readabilityEnabled=NSButton(checkboxWithTitle:L("增强可读性（对比描边与阴影）"),target:nil,action:nil)
+    /// Bold and italic toggles (segments 0 and 1).
+    let styleTraits=NSSegmentedControl(images:[NSImage(systemSymbolName:"bold",accessibilityDescription:L("粗体"))!,NSImage(systemSymbolName:"italic",accessibilityDescription:L("斜体"))!],trackingMode:.selectAny,target:nil,action:nil)
+    let effectChoice=NSPopUpButton(), effectColor=NSColorWell()
     let selectionLabel=label(L("选择字幕开始编辑"),size:13,bold:true)
     var inspectorUpdating=false
     var inspectorPositioned=false
@@ -525,7 +528,10 @@ final class EditorController: NSViewController, NSTableViewDataSource, NSTableVi
         heading(L("字体与样式"))
         fontChoice.addItems(withTitles:NSFontManager.shared.availableFontFamilies.sorted()); row(L("字体"),fontChoice)
         alignmentChoice.font = .systemFont(ofSize:11); alignmentChoice.selectedSegment=1; alignmentChoice.toolTip=L("文字在字幕框内左对齐、居中或右对齐"); row(L("对齐"),alignmentChoice)
+        styleTraits.setToolTip(L("粗体（字体无粗体时加粗描画）"),forSegment:0); styleTraits.setToolTip(L("斜体（字体无斜体时倾斜描画）"),forSegment:1)
+        styleTraits.segmentDistribution = .fillEqually; row(L("字形"),styleTraits)
         row(L("字号"),sizeField); widthField.placeholderString=L("自动"); row(L("宽度 %"),widthField); row(L("颜色"),textColor); row(L("描边宽度"),outlineField); row(L("描边颜色"),outlineColor)
+        effectChoice.addItems(withTitles:[L("无")]+SubtitleEffect.allCases.map(\.title)); effectChoice.toolTip=L("花字效果，颜色见下方“花字颜色”"); row(L("花字"),effectChoice); row(L("花字颜色"),effectColor)
         readabilityEnabled.target=self; readabilityEnabled.action=#selector(inspectorChanged(_:)); add(readabilityEnabled,height:24)
         backgroundEnabled.target=self; backgroundEnabled.action=#selector(inspectorChanged(_:)); add(backgroundEnabled,height:24); row(L("背景颜色"),backgroundColor)
         heading(L("位置 · %，Y 从底部计算")); row(L("水平 X"),xField); row(L("垂直 Y"),yField)
@@ -729,7 +735,7 @@ final class EditorController: NSViewController, NSTableViewDataSource, NSTableVi
     func refreshInspector() {
         inspectorUpdating=true; defer { inspectorUpdating=false }
         let enabled = !busy && project.cues.contains{$0.id == selected && !project.isLocked($0)}
-        for control in [alignmentChoice,fontChoice,startField,endField,sizeField,widthField,outlineField,xField,yField,textColor,outlineColor,backgroundColor,backgroundEnabled,readabilityEnabled] as [NSControl] { control.isEnabled=enabled }
+        for control in [alignmentChoice,styleTraits,effectChoice,effectColor,fontChoice,startField,endField,sizeField,widthField,outlineField,xField,yField,textColor,outlineColor,backgroundColor,backgroundEnabled,readabilityEnabled] as [NSControl] { control.isEnabled=enabled }
         for button in inspector.arrangedSubviews.compactMap({$0 as? NSButton}) { button.isEnabled=enabled }
         guard let cue=project.cues.first(where:{$0.id == selected}) else { selectionLabel.stringValue=L("选择字幕开始编辑"); textEditor.string=""; textEditor.isEditable=false; return }
         textEditor.isEditable=enabled; selectionLabel.stringValue="\(project.tracks.first(where:{$0.id == cue.trackID})?.name ?? (cue.language.title+" · "+L("字幕"))) · \(cue.style == nil ? L("轨道样式") : L("自定义样式"))"
@@ -740,6 +746,9 @@ final class EditorController: NSViewController, NSTableViewDataSource, NSTableVi
         widthField.stringValue=s.width.map { String(format:"%.1f",$0*100) } ?? ""
         sizeField.stringValue=String(format:"%.1f",s.size); outlineField.stringValue=String(format:"%.1f",s.outlineWidth); xField.stringValue=String(format:"%.1f",s.x*100); yField.stringValue=String(format:"%.1f",s.y*100)
         readabilityEnabled.state=s.enhancesReadability ? .on : .off
+        styleTraits.setSelected(s.isBold,forSegment:0); styleTraits.setSelected(s.isItalic,forSegment:1)
+        effectChoice.selectItem(at:s.effect.flatMap { SubtitleEffect.allCases.firstIndex(of:$0) }.map { $0+1 } ?? 0)
+        effectColor.color=s.effectTint.ns; effectColor.isEnabled=enabled && s.effect != nil
         textColor.color=s.color.ns; outlineColor.color=s.outline.ns; backgroundColor.color=s.background.a > 0 ? s.background.ns : NSColor(white:0,alpha:0.65); backgroundEnabled.state=s.background.a > 0 ? .on : .off
     }
     func commit(_ next: Project, name: String = L("编辑字幕")) {
@@ -815,6 +824,14 @@ final class EditorController: NSViewController, NSTableViewDataSource, NSTableVi
             if sender === alignmentChoice,SubtitleAlignment.allCases.indices.contains(alignmentChoice.selectedSegment) { style.alignment=SubtitleAlignment.allCases[alignmentChoice.selectedSegment] }
             if sender === sizeField { style.size=values[2] }
             if sender === readabilityEnabled { style.readability=readabilityEnabled.state == .on }
+            // Off is stored as nil so the field stays out of the project file.
+            if sender === styleTraits { style.bold=styleTraits.isSelected(forSegment:0) ? true : nil; style.italic=styleTraits.isSelected(forSegment:1) ? true : nil }
+            if sender === effectChoice {
+                let index=effectChoice.indexOfSelectedItem-1
+                style.effect=SubtitleEffect.allCases.indices.contains(index) ? SubtitleEffect.allCases[index] : nil
+                if style.effect == nil { style.effectColor=nil }
+            }
+            if sender === effectColor { style.effectColor=RGBA(effectColor.color) }
             if sender === textColor { style.color=RGBA(textColor.color) }
             if sender === outlineColor { style.outline=RGBA(outlineColor.color) }
             if sender === outlineField { style.outlineWidth=values[3] }
@@ -1148,6 +1165,7 @@ final class EditorController: NSViewController, NSTableViewDataSource, NSTableVi
         fontChoice.selectItem(at:0); alignmentChoice.selectedSegment=1
         textColor.color = .white; outlineColor.color = .black; backgroundColor.color = .clear
         backgroundEnabled.state = .off; readabilityEnabled.state = .off
+        styleTraits.setSelected(false,forSegment:0); styleTraits.setSelected(false,forSegment:1); effectChoice.selectItem(at:0)
         refresh(); refreshInspector(); statusLabel.stringValue=L("新工程 · 请导入视频")
     }
     @objc func chooseProject() {

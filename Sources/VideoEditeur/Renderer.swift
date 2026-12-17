@@ -15,7 +15,7 @@ enum SubtitleRenderer {
     }
     static func box(cue: Cue, style s: SubtitleStyle, size: CGSize) -> (NSAttributedString, CGRect, CGFloat) {
         let scale = size.height / 1080
-        let font = NSFont(name: s.font, size: s.size*scale) ?? NSFont.systemFont(ofSize: s.size*scale, weight: .semibold)
+        let (font, syntheticBold, oblique) = face(style: s, size: s.size*scale, text: cue.text)
         let paragraph = NSMutableParagraphStyle(); paragraph.alignment = s.textAlignment == .left ? .left : (s.textAlignment == .right ? .right : .center); paragraph.lineBreakMode = .byWordWrapping
         var attributes: [NSAttributedString.Key:Any] = [.font:font,.foregroundColor:s.color.ns,.paragraphStyle:paragraph,
             .strokeColor:s.outline.ns,.strokeWidth: -s.outlineWidth / max(s.size,1) * 100]
@@ -28,11 +28,99 @@ enum SubtitleRenderer {
             shadow.shadowBlurRadius=4*scale; shadow.shadowOffset=NSSize(width:0,height:-2*scale)
             attributes[.shadow]=shadow
         }
+        if oblique { attributes[.obliqueness]=0.2 }
+        if syntheticBold {
+            // No bold face: widen the outline by the extra weight; `draw` paints the thickened fill over it.
+            let outline=attributes[.strokeWidth] as? Double ?? 0
+            attributes[.strokeWidth]=outline - Self.syntheticBoldWidth
+            if outline == 0 { attributes[.strokeColor]=s.color.ns }
+            attributes[Self.syntheticBoldKey]=true
+            attributes[.kern]=font.pointSize*0.02
+        }
         let text=NSAttributedString(string:cue.text,attributes:attributes)
         let pad = 10*scale, maxWidth = max(1,size.width*(s.width ?? 0.90) - pad*2)
         let bounds = text.boundingRect(with: CGSize(width: maxWidth, height: size.height), options: [.usesLineFragmentOrigin, .usesFontLeading])
         let w = s.width.map { size.width*$0 } ?? min(size.width, ceil(bounds.width)+pad*2), h = min(size.height, ceil(bounds.height)+pad*1.2)
         return (text, VideoGeometry.anchoredBox(size: CGSize(width:w,height:h), video:size, x:s.x, y:s.y),pad)
+    }
+    /// Stroke width (percent of the font size) that thickens glyphs of fonts without a bold face.
+    static let syntheticBoldWidth=3.0
+    static let syntheticBoldKey=NSAttributedString.Key("VideoEditeurSyntheticBold")
+    /// The style's font with bold/italic; flags say when the font has no such face and drawing must fake it.
+    static func face(style s: SubtitleStyle, size: CGFloat, text: String = "") -> (NSFont, syntheticBold: Bool, oblique: Bool) {
+        var font = NSFont(name: s.font, size: size) ?? NSFont.systemFont(ofSize: size, weight: .semibold)
+        let manager=NSFontManager.shared
+        var syntheticBold=false, oblique=false
+        if s.isBold && !manager.traits(of:font).contains(.boldFontMask) {
+            let bold=manager.convert(font,toHaveTrait:.boldFontMask)
+            if manager.traits(of:bold).contains(.boldFontMask) { font=bold } else { syntheticBold=true }
+        }
+        if s.isItalic && !manager.traits(of:font).contains(.italicFontMask) {
+            let italic=manager.convert(font,toHaveTrait:.italicFontMask)
+            // Glyphs the italic face lacks (Chinese in Arial) fall back upright, so slant everything instead.
+            if manager.traits(of:italic).contains(.italicFontMask) && covers(italic,text) { font=italic } else { oblique=true }
+        }
+        return (font,syntheticBold,oblique)
+    }
+    static func covers(_ font: NSFont, _ text: String) -> Bool {
+        let characters=Array(text.filter { !$0.isWhitespace }.utf16)
+        guard !characters.isEmpty else { return true }
+        var glyphs=[CGGlyph](repeating:0,count:characters.count)
+        return CTFontGetGlyphsForCharacters(font as CTFont,characters,&glyphs,characters.count)
+    }
+    static func isSyntheticBold(_ text: NSAttributedString) -> Bool {
+        text.length > 0 && text.attribute(syntheticBoldKey,at:0,effectiveRange:nil) != nil
+    }
+    /// A copy of the text in one colour for an effect layer; a negative width fills and strokes.
+    static func layer(_ text: NSAttributedString, fill: NSColor, stroke: NSColor, width: Double, shadow: NSShadow? = nil) -> NSAttributedString {
+        let copy=NSMutableAttributedString(attributedString:text)
+        let range=NSRange(location:0,length:copy.length)
+        copy.removeAttribute(.shadow,range:range)
+        copy.addAttributes([.foregroundColor:fill,.strokeColor:stroke,.strokeWidth:width],range:range)
+        if let shadow { copy.addAttribute(.shadow,value:shadow,range:range) }
+        return copy
+    }
+    /// Effect layers drawn under the text (glow, extrusion, shadow, outer outline).
+    static func drawEffectBehind(_ effect: SubtitleEffect, text: NSAttributedString, in rect: CGRect, style: SubtitleStyle, fontSize: CGFloat) {
+        let tint=style.effectTint.ns
+        guard text.length > 0 else { return }
+        let outline=abs(text.attribute(.strokeWidth,at:0,effectiveRange:nil) as? Double ?? 0)
+        let options: NSString.DrawingOptions=[.usesLineFragmentOrigin,.usesFontLeading]
+        switch effect {
+        case .gradient: return
+        case .neon:
+            let glow=NSShadow(); glow.shadowColor=tint; glow.shadowOffset = .zero; glow.shadowBlurRadius=fontSize*0.3
+            let halo=layer(text,fill:tint,stroke:tint,width:-(outline+5),shadow:glow)
+            halo.draw(with:rect,options:options); halo.draw(with:rect,options:options)
+        case .extrude:
+            let depth=fontSize*0.1, steps=min(12,max(3,Int(depth.rounded())))
+            let side=layer(text,fill:tint,stroke:tint,width:-max(outline,1))
+            for step in stride(from:steps,through:1,by:-1) {
+                let d=depth*CGFloat(step)/CGFloat(steps)
+                side.draw(with:rect.offsetBy(dx:d,dy:-d),options:options)
+            }
+        case .doubleOutline:
+            layer(text,fill:tint,stroke:tint,width:-(outline+14)).draw(with:rect,options:options)
+        case .hardShadow:
+            let d=fontSize*0.09
+            layer(text,fill:tint,stroke:tint,width:-max(outline,1)).draw(with:rect.offsetBy(dx:d,dy:-d),options:options)
+        }
+    }
+    /// Paints the glyph fill over the outline: readability, synthetic bold and the gradient fill.
+    static func drawFill(_ text: NSAttributedString, in rect: CGRect, style: SubtitleStyle, context: CGContext) {
+        let width=isSyntheticBold(text) ? -syntheticBoldWidth : 0
+        let fill=layer(text,fill:style.color.ns,stroke:style.color.ns,width:width)
+        let options: NSString.DrawingOptions=[.usesLineFragmentOrigin,.usesFontLeading]
+        guard style.effect == .gradient else { fill.draw(with:rect,options:options); return }
+        let colors=[style.color.ns.cgColor,style.effectTint.ns.cgColor] as CFArray
+        guard let space=CGColorSpace(name:CGColorSpace.sRGB),let gradient=CGGradient(colorsSpace:space,colors:colors,locations:[0,1]) else { fill.draw(with:rect,options:options); return }
+        context.saveGState()
+        context.beginTransparencyLayer(auxiliaryInfo:nil)
+        fill.draw(with:rect,options:options)
+        context.setBlendMode(.sourceIn)
+        context.drawLinearGradient(gradient,start:CGPoint(x:rect.midX,y:rect.maxY),end:CGPoint(x:rect.midX,y:rect.minY),options:[.drawsBeforeStartLocation,.drawsAfterEndLocation])
+        context.endTransparencyLayer()
+        context.restoreGState()
     }
     /// The edit box controls wrapping; the background hugs the rendered text.
     static func backgroundRect(text: NSAttributedString, rect: CGRect, pad: CGFloat) -> CGRect {
@@ -70,14 +158,11 @@ enum SubtitleRenderer {
                 NSBezierPath(roundedRect:backgroundRect(text:text,rect:rect,pad:pad),xRadius:cornerRadius,yRadius:cornerRadius).fill()
             }
             let textRect=rect.insetBy(dx:pad,dy:pad*0.6)
+            if let effect=style.effect { drawEffectBehind(effect,text:text,in:textRect,style:style,fontSize:style.size*size.height/1080) }
             text.draw(with:textRect,options:[.usesLineFragmentOrigin,.usesFontLeading])
-            if style.enhancesReadability {
-                // Paint the fill last so outlines never swallow thin/small glyphs.
-                let fill=NSMutableAttributedString(attributedString:text)
-                let range=NSRange(location:0,length:fill.length)
-                fill.removeAttribute(.shadow,range:range)
-                fill.addAttribute(.strokeWidth,value:0,range:range)
-                fill.draw(with:textRect,options:[.usesLineFragmentOrigin,.usesFontLeading])
+            // Paint the fill last so outlines never swallow thin/small glyphs (and to thicken or colour it).
+            if style.enhancesReadability || style.effect == .gradient || isSyntheticBold(text) {
+                drawFill(text,in:textRect,style:style,context:context)
             }
             hit.append((cue.id,rect))
         }

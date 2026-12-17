@@ -253,6 +253,20 @@ check("Readability preference persists and can be disabled") {
     let loaded=try JSONDecoder().decode(SubtitleStyle.self,from:JSONEncoder().encode(style))
     return !loaded.enhancesReadability && loaded == style
 }
+check("Bold/italic/effect stay out of the JSON when unset and round-trip when set") {
+    let plain=try JSONSerialization.jsonObject(with:JSONEncoder().encode(SubtitleStyle.standard(.fr))) as! [String:Any]
+    guard ["bold","italic","effect","effectColor"].allSatisfy({ plain[$0] == nil }) else { return false }
+    var style=SubtitleStyle.standard(.zh); style.bold=true; style.italic=true; style.effect = .doubleOutline; style.effectColor=RGBA(0.1,0.2,0.3)
+    let loaded=try JSONDecoder().decode(SubtitleStyle.self,from:JSONEncoder().encode(style))
+    var unset=SubtitleStyle(); unset.effect = .neon
+    return loaded == style && loaded.isBold && loaded.isItalic && loaded.effectTint == RGBA(0.1,0.2,0.3) && unset.effectTint == SubtitleEffect.neon.defaultColor
+}
+check("Out-of-range effect colour is rejected") {
+    var q=Project(); q.duration=1000; q.cues=[Cue(language:.fr,start:0,end:1000,text:"Bonjour")]
+    try q.validate()
+    q.frenchStyle.effect = .neon; q.frenchStyle.effectColor=RGBA(2,0,0)
+    return rejects { try q.validate() }
+}
 
 check("Legacy video becomes one non-destructive clip") {
     var p=Project(); p.videoPath="/video.mp4"; p.duration=4000

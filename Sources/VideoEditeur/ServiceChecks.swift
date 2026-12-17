@@ -165,6 +165,74 @@ func runSubtitleAlignmentChecks() throws {
     }
 }
 
+/// Renders each bold/italic/effect variant through `SubtitleRenderer.draw` (the preview and export path)
+/// and checks the effect colour reaches the picture; `sheet` optionally saves a contact sheet PNG.
+func runSubtitleEffectChecks(sheet: String?) throws {
+    let size=CGSize(width:960,height:540), tint=RGBA(1,0,1)
+    var variants: [(String,SubtitleStyle)]=[]
+    for language in [Language.fr,.zh] {
+        var plain=SubtitleStyle.standard(language); plain.y=0.4; plain.width=0.95
+        variants.append(("\(language.rawValue) plain",plain))
+        var bold=plain; bold.bold=true; bold.italic=true; variants.append(("\(language.rawValue) bold italic",bold))
+        for effect in SubtitleEffect.allCases { var s=plain; s.effect=effect; s.effectColor=tint; variants.append(("\(language.rawValue) \(effect.rawValue)",s)) }
+    }
+    func render(_ style: SubtitleStyle, language: Language) -> CGContext {
+        let ctx=CGContext(data:nil,width:Int(size.width),height:Int(size.height),bitsPerComponent:8,bytesPerRow:0,space:CGColorSpace(name:CGColorSpace.sRGB)!,bitmapInfo:CGImageAlphaInfo.premultipliedFirst.rawValue|CGBitmapInfo.byteOrder32Little.rawValue)!
+        ctx.setFillColor(CGColor(srgbRed:0.4,green:0.4,blue:0.4,alpha:1)); ctx.fill(CGRect(origin:.zero,size:size))
+        var project=Project(); project.duration=1000
+        project.cues=[Cue(language:language,start:0,end:1000,text:language == .zh ? "花字效果测试" : "Effets de texte",style:style)]
+        SubtitleRenderer.draw(project:project,at:0,size:size,context:ctx)
+        return ctx
+    }
+    /// Magenta (effect) pixels and pixels in the text colour.
+    func stats(_ ctx: CGContext, fill: RGBA) -> (magenta: Int, glyph: Int) {
+        let data=ctx.data!.assumingMemoryBound(to:UInt8.self), row=ctx.bytesPerRow
+        var magenta=0, glyph=0
+        let target=[Int(fill.r*255),Int(fill.g*255),Int(fill.b*255)]
+        for y in 0..<ctx.height { for x in 0..<ctx.width {
+            let p=data+y*row+x*4; let b=Int(p[0]),g=Int(p[1]),r=Int(p[2])
+            if r>180 && b>180 && g<90 { magenta+=1 }
+            if abs(r-target[0])<40 && abs(g-target[1])<40 && abs(b-target[2])<40 { glyph+=1 }
+        } }
+        return (magenta,glyph)
+    }
+    var rendered: [CGImage]=[]
+    for language in [Language.fr,.zh] {
+        let base=variants.first{$0.0 == "\(language.rawValue) plain"}!.1
+        let plainStats=stats(render(base,language:language),fill:base.color)
+        for (name,style) in variants where name.hasPrefix(language.rawValue) {
+            let ctx=render(style,language:language); rendered.append(ctx.makeImage()!)
+            let s=stats(ctx,fill:style.color)
+            if style.effect != nil {
+                guard s.magenta>200 else { throw SubtitleError.invalid("Effect colour missing: \(name) (\(s.magenta) px)") }
+            } else if style.isBold {
+                guard s.glyph>plainStats.glyph*11/10 else { throw SubtitleError.invalid("Bold adds no weight: \(name) \(s.glyph) vs \(plainStats.glyph)") }
+            }
+            print("PASS subtitle style: \(name)")
+        }
+    }
+    // Chalkduster has no bold face: bold is painted by thickening the glyphs.
+    var chalk=SubtitleStyle.standard(.fr); chalk.y=0.4; chalk.font="Chalkduster"
+    var chalkBold=chalk; chalkBold.bold=true
+    guard SubtitleRenderer.face(style:chalkBold,size:40).syntheticBold else { throw SubtitleError.invalid("Chalkduster unexpectedly has a bold face") }
+    let thin=stats(render(chalk,language:.fr),fill:chalk.color).glyph, thick=stats(render(chalkBold,language:.fr),fill:chalk.color).glyph
+    guard thick>thin*11/10 else { throw SubtitleError.invalid("Synthetic bold adds no weight: \(thick) vs \(thin)") }
+    print("PASS subtitle style: synthetic bold for a font without a bold face")
+    if let sheet {
+        // Crops around the text (y = 0.4 from the bottom) at full resolution.
+        let crop=CGRect(x:size.width/2-260,y:size.height*0.6-60,width:520,height:120)
+        rendered=rendered.compactMap { $0.cropping(to:crop) }
+        let columns=2, rows=(rendered.count+columns-1)/columns, cell=crop.size
+        let out=CGContext(data:nil,width:Int(cell.width)*columns,height:Int(cell.height)*rows,bitsPerComponent:8,bytesPerRow:0,space:CGColorSpace(name:CGColorSpace.sRGB)!,bitmapInfo:CGImageAlphaInfo.premultipliedFirst.rawValue|CGBitmapInfo.byteOrder32Little.rawValue)!
+        for (i,image) in rendered.enumerated() {
+            out.draw(image,in:CGRect(x:CGFloat(i%columns)*cell.width,y:CGFloat(rows-1-i/columns)*cell.height,width:cell.width,height:cell.height))
+        }
+        let rep=NSBitmapImageRep(cgImage:out.makeImage()!)
+        try rep.representation(using:.png,properties:[:])!.write(to:URL(fileURLWithPath:sheet))
+        print("Saved \(sheet)")
+    }
+}
+
 func runRegionColorChecks() throws {
     let lower=CIImage(color:CIColor(red:1,green:0,blue:0)).cropped(to:CGRect(x:0,y:0,width:100,height:50))
     let upper=CIImage(color:CIColor(red:0,green:0,blue:1)).cropped(to:CGRect(x:0,y:50,width:100,height:50))

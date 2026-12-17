@@ -15,6 +15,29 @@ public struct RGBA: Codable, Equatable {
     public static let white = RGBA(1,1,1), black = RGBA(0,0,0), clear = RGBA(0,0,0,0)
 }
 public enum SubtitleAlignment: String, Codable, CaseIterable { case left, center, right }
+/// Decorative text effects (花字), drawn behind or over the subtitle text with `SubtitleStyle.effectTint`.
+public enum SubtitleEffect: String, Codable, CaseIterable {
+    case gradient, neon, extrude, doubleOutline, hardShadow
+    public var title: String {
+        switch self {
+        case .gradient: return L("渐变")
+        case .neon: return L("霓虹发光")
+        case .extrude: return L("立体")
+        case .doubleOutline: return L("双层描边")
+        case .hardShadow: return L("硬投影")
+        }
+    }
+    /// Effect colour when the style stores none.
+    public var defaultColor: RGBA {
+        switch self {
+        case .gradient: return RGBA(1,0.62,0.1)
+        case .neon: return RGBA(0.15,0.9,1)
+        case .extrude: return RGBA(0.75,0.2,0.1)
+        case .doubleOutline: return RGBA(1,0.85,0.1)
+        case .hardShadow: return RGBA(0,0,0,0.85)
+        }
+    }
+}
 public struct SubtitleStyle: Codable, Equatable {
     /// Missing in older projects; centered by default.
     public var alignment: SubtitleAlignment? = nil
@@ -33,6 +56,15 @@ public struct SubtitleStyle: Codable, Equatable {
     public var enhancesReadability: Bool {
         readability ?? ((0.2126*color.r+0.7152*color.g+0.0722*color.b)>0.6 && background.a<0.5)
     }
+    /// Optional, omitted when unset so older projects keep their JSON; nil means off.
+    public var bold: Bool? = nil
+    public var italic: Bool? = nil
+    public var effect: SubtitleEffect? = nil
+    /// Effect colour; nil uses the effect's default.
+    public var effectColor: RGBA? = nil
+    public var isBold: Bool { bold ?? false }
+    public var isItalic: Bool { italic ?? false }
+    public var effectTint: RGBA { effectColor ?? effect?.defaultColor ?? .white }
     /// Center anchor, normalized in the visible video; y increases upwards.
     public var x: Double = 0.5
     public var y: Double = 0.17
@@ -261,6 +293,7 @@ public struct Project: Codable, Equatable {
                 }
                 let s = cue.style ?? defaultStyle
                 guard s.size.isFinite, (8...200).contains(s.size), s.x.isFinite, s.y.isFinite, (0...1).contains(s.x), (0...1).contains(s.y), s.outlineWidth.isFinite, (0...10).contains(s.outlineWidth) else { throw SubtitleError.invalid(L("字幕样式数值无效")) }
+                if let c = s.effectColor, ![c.r, c.g, c.b, c.a].allSatisfy({ $0.isFinite && (0...1).contains($0) }) { throw SubtitleError.invalid(L("字幕样式数值无效")) }
                 if let width=s.width, !width.isFinite || !(0.1...1).contains(width) { throw SubtitleError.invalid(L("字幕宽度须在 10% 到 100% 之间")) }
                 last = cue.end
             }
