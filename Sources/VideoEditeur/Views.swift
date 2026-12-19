@@ -45,6 +45,16 @@ final class ActionButton: NSButton {
     }
     override func mouseEntered(with event: NSEvent) { hovered=true }
     override func mouseExited(with event: NSEvent) { hovered=false }
+    private static let truncatingParagraph: NSParagraphStyle = {
+        let p=NSMutableParagraphStyle(); p.lineBreakMode = .byTruncatingTail; return p
+    }()
+    private static let mono10Font=NSFont.monospacedSystemFont(ofSize:10,weight:.medium)
+    private static let captionFont=NSFont.systemFont(ofSize:11,weight:.medium)
+    private static let headerFont=NSFont.systemFont(ofSize:11,weight:.semibold)
+    private static let whiteCaptionAttrs: [NSAttributedString.Key:Any]=[.font:captionFont,.foregroundColor:NSColor.white,.paragraphStyle:truncatingParagraph]
+    private static let dimWhiteCaptionAttrs: [NSAttributedString.Key:Any]=[.font:captionFont,.foregroundColor:NSColor.white.withAlphaComponent(0.5),.paragraphStyle:truncatingParagraph]
+    private static let whiteMonoAttrs: [NSAttributedString.Key:Any]=[.font:mono10Font,.foregroundColor:NSColor.white,.paragraphStyle:truncatingParagraph]
+
     override func draw(_ dirtyRect: NSRect) {
         if let style=appearanceStyle {
             let p=Theme.palette
@@ -272,6 +282,16 @@ final class PreviewOverlay: NSView {
     var videoRect: CGRect {
         VideoGeometry.aspectFit(video:videoSize, container:bounds)
     }
+    private static let truncatingParagraph: NSParagraphStyle = {
+        let p=NSMutableParagraphStyle(); p.lineBreakMode = .byTruncatingTail; return p
+    }()
+    private static let mono10Font=NSFont.monospacedSystemFont(ofSize:10,weight:.medium)
+    private static let captionFont=NSFont.systemFont(ofSize:11,weight:.medium)
+    private static let headerFont=NSFont.systemFont(ofSize:11,weight:.semibold)
+    private static let whiteCaptionAttrs: [NSAttributedString.Key:Any]=[.font:captionFont,.foregroundColor:NSColor.white,.paragraphStyle:truncatingParagraph]
+    private static let dimWhiteCaptionAttrs: [NSAttributedString.Key:Any]=[.font:captionFont,.foregroundColor:NSColor.white.withAlphaComponent(0.5),.paragraphStyle:truncatingParagraph]
+    private static let whiteMonoAttrs: [NSAttributedString.Key:Any]=[.font:mono10Font,.foregroundColor:NSColor.white,.paragraphStyle:truncatingParagraph]
+
     override func draw(_ dirtyRect: NSRect) {
         guard let ctx=NSGraphicsContext.current?.cgContext else { return }
         let rect=videoRect
@@ -422,6 +442,16 @@ final class PreviewOverlay: NSView {
 private final class TimelinePlayheadView: NSView {
     override var isFlipped: Bool { true }
     override func hitTest(_ point: NSPoint) -> NSView? { nil }
+    private static let truncatingParagraph: NSParagraphStyle = {
+        let p=NSMutableParagraphStyle(); p.lineBreakMode = .byTruncatingTail; return p
+    }()
+    private static let mono10Font=NSFont.monospacedSystemFont(ofSize:10,weight:.medium)
+    private static let captionFont=NSFont.systemFont(ofSize:11,weight:.medium)
+    private static let headerFont=NSFont.systemFont(ofSize:11,weight:.semibold)
+    private static let whiteCaptionAttrs: [NSAttributedString.Key:Any]=[.font:captionFont,.foregroundColor:NSColor.white,.paragraphStyle:truncatingParagraph]
+    private static let dimWhiteCaptionAttrs: [NSAttributedString.Key:Any]=[.font:captionFont,.foregroundColor:NSColor.white.withAlphaComponent(0.5),.paragraphStyle:truncatingParagraph]
+    private static let whiteMonoAttrs: [NSAttributedString.Key:Any]=[.font:mono10Font,.foregroundColor:NSColor.white,.paragraphStyle:truncatingParagraph]
+
     override func draw(_ dirtyRect: NSRect) {
         let px: CGFloat=6
         accent.setFill()
@@ -526,7 +556,32 @@ final class TimelineView: NSView {
 
     var project=Project() { didSet { needsLayout=true } }
     var current: Int64=0 { didSet { if current != oldValue { updatePlayheadPosition() } } }
-    var selected: UUID? { didSet { if selected != oldValue { needsDisplay=true; window?.invalidateCursorRects(for:self) } } }
+    var isPlaying=false {
+        didSet {
+            if oldValue && !isPlaying {
+                window?.invalidateCursorRects(for:self)
+            }
+        }
+    }
+    var selected: UUID? {
+        didSet {
+            guard selected != oldValue else { return }
+            invalidateCueSelection(from:oldValue,to:selected)
+            if !isPlaying { window?.invalidateCursorRects(for:self) }
+        }
+    }
+    private func invalidateCueSelection(from oldID: UUID?, to newID: UUID?) {
+        var dirty: [CGRect]=[]
+        for id in [oldID,newID].compactMap({ $0 }) {
+            guard let cue=project.cues.first(where:{ $0.id == id }) else {
+                needsDisplay=true; return
+            }
+            let r=rect(cue)
+            dirty.append(CGRect(x:0,y:r.minY-6,width:bounds.width,height:r.height+12))
+        }
+        if dirty.isEmpty { needsDisplay=true }
+        else { for r in dirty { setNeedsDisplay(r) } }
+    }
     var pointsPerSecond: CGFloat=65 { didSet { if pointsPerSecond != oldValue { updatePlayheadPosition() } } }
     var clipThumbnails: [UUID:[NSImage?]]=[:]
     /// Cover image shown on every video tile while it replaces the picture.
@@ -746,6 +801,16 @@ final class TimelineView: NSView {
             addCursorRect(CGRect(x:r.maxX-5,y:r.minY-2,width:10,height:r.height+4),cursor:.resizeLeftRight)
         }
     }
+    private static let truncatingParagraph: NSParagraphStyle = {
+        let p=NSMutableParagraphStyle(); p.lineBreakMode = .byTruncatingTail; return p
+    }()
+    private static let mono10Font=NSFont.monospacedSystemFont(ofSize:10,weight:.medium)
+    private static let captionFont=NSFont.systemFont(ofSize:11,weight:.medium)
+    private static let headerFont=NSFont.systemFont(ofSize:11,weight:.semibold)
+    private static let whiteCaptionAttrs: [NSAttributedString.Key:Any]=[.font:captionFont,.foregroundColor:NSColor.white,.paragraphStyle:truncatingParagraph]
+    private static let dimWhiteCaptionAttrs: [NSAttributedString.Key:Any]=[.font:captionFont,.foregroundColor:NSColor.white.withAlphaComponent(0.5),.paragraphStyle:truncatingParagraph]
+    private static let whiteMonoAttrs: [NSAttributedString.Key:Any]=[.font:mono10Font,.foregroundColor:NSColor.white,.paragraphStyle:truncatingParagraph]
+
     override func draw(_ dirtyRect: NSRect) {
         Theme.palette.timeline.setFill(); dirtyRect.fill()
         let subLanguages=project.subtitleLanguages
@@ -785,10 +850,11 @@ final class TimelineView: NSView {
                 themeText.withAlphaComponent(0.04).setFill(); band.fill()
             }
         }
-        let paragraph=NSMutableParagraphStyle(); paragraph.lineBreakMode = .byTruncatingTail
-        let mono10=NSFont.monospacedSystemFont(ofSize:10,weight:.medium)
-        let captionFont=NSFont.systemFont(ofSize:11,weight:.medium)
-        let headerFont=NSFont.systemFont(ofSize:11,weight:.semibold)
+        let paragraph=Self.truncatingParagraph
+        let mono10=Self.mono10Font
+        let captionFont=Self.captionFont
+        let headerFont=Self.headerFont
+        let mutedMonoAttrs: [NSAttributedString.Key:Any]=[.font:mono10,.foregroundColor:muted,.paragraphStyle:paragraph]
         func text(_ s: String, _ rect: CGRect, _ color: NSColor = muted, _ size: CGFloat=10) {
             (s as NSString).draw(in:rect,withAttributes:[.font:size == 11 ? captionFont : mono10,.foregroundColor:color,.paragraphStyle:paragraph])
         }
@@ -840,7 +906,7 @@ final class TimelineView: NSView {
                 let spacing=CGFloat(step)*pointsPerSecond/5
                 for sec in stride(from:first,through:last,by:step) {
                     let px=x(Int64(sec)*1000)
-                    text(String(format:"%02d:%02d",sec/60,sec%60),CGRect(x:px+4,y:8,width:55,height:16))
+                    (String(format:"%02d:%02d",sec/60,sec%60) as NSString).draw(in:CGRect(x:px+4,y:8,width:55,height:16),withAttributes:mutedMonoAttrs)
                     muted.withAlphaComponent(0.45).setFill()
                     for i in 1...4 {
                         CGRect(x:round(px+CGFloat(i)*spacing),y:28,width:1,height:4).fill()
@@ -849,7 +915,6 @@ final class TimelineView: NSView {
             }
         }
         // Hidden rows stay on the timeline, dimmed, like hidden video tracks.
-        let dimWhite=NSColor.white.withAlphaComponent(0.5)
         for cue in project.cues where cue.trackID != nil || subCount > 0 {
             let r=cueRect(cue)
             guard r.intersects(dirtyRect) else { continue }
@@ -857,7 +922,7 @@ final class TimelineView: NSView {
             let fill=cue.trackID == nil ? cueColors[cue.language] ?? textTrackColor : textTrackColor
             fill.withAlphaComponent(visible ? 1 : 0.35).setFill()
             NSBezierPath(roundedRect:r,xRadius:5,yRadius:5).fill()
-            text(cue.text,r.insetBy(dx:7,dy:8),visible ? .white : dimWhite,11)
+            (cue.text as NSString).draw(in:r.insetBy(dx:7,dy:8),withAttributes:visible ? Self.whiteCaptionAttrs : Self.dimWhiteCaptionAttrs)
         }
         let clipBgColor=NSColor(srgbRed:0.02,green:0.29,blue:0.31,alpha:1)
         let waveBgColor=NSColor(srgbRed:0.02,green:0.36,blue:0.38,alpha:1)
@@ -888,7 +953,7 @@ final class TimelineView: NSView {
                 NSGraphicsContext.restoreGraphicsState()
             }
             let title=URL(fileURLWithPath:p.clip.path).lastPathComponent+"  "+SRT.timestamp(p.clip.duration).replacingOccurrences(of:",",with:".")+(p.clip.hasSpeedChange ? "  ⏩ "+p.clip.speedDescription : "")
-            text(title,CGRect(x:r.minX+5,y:videoY+2,width:max(1,r.width-10),height:16),.white,10)
+            (title as NSString).draw(in:CGRect(x:r.minX+5,y:videoY+2,width:max(1,r.width-10),height:16),withAttributes:Self.whiteMonoAttrs)
             let wave=CGRect(x:r.minX,y:videoY+60,width:r.width,height:16)
             waveBgColor.setFill(); wave.fill()
             waveBarColor.setFill()

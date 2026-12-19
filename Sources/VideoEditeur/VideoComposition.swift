@@ -99,12 +99,24 @@ final class EditInstruction: NSObject, AVVideoCompositionInstructionProtocol {
     let color: VideoColor
     let subtitles: Bool
     let speed: Double
+    /// Visible cues overlapping this instruction's time range, pre-sorted with resolved styles.
+    let visibleCues: [(cue: Cue, style: SubtitleStyle)]
     /// Cover image drawn instead of the video layers (`VideoCover.replacesPicture`).
     var replacement: CIImage?
-    init(start: Int64,end: Int64,layers: [RenderLayer],project: Project,color: VideoColor,subtitles: Bool,speed: Double=1) {
+    init(start: Int64,end: Int64,layers: [RenderLayer],project: Project,color: VideoColor,subtitles: Bool,speed: Double=1,precomputedCues: [(cue: Cue, style: SubtitleStyle)] = []) {
         timeRange=CMTimeRange(start:CMTimeMultiplyByFloat64(CMTime(value:start,timescale:1000),multiplier:1/speed),end:CMTimeMultiplyByFloat64(CMTime(value:end,timescale:1000),multiplier:1/speed))
         self.speed=speed; self.layers=layers; self.project=project; self.color=color; self.subtitles=subtitles
+        self.visibleCues=subtitles ? precomputedCues.filter { $0.cue.end > start && $0.cue.start < end } : []
         requiredSourceTrackIDs=layers.map{NSNumber(value:$0.trackID)}
+    }
+    func activeCues(at ms: Int64) -> [(cue: Cue, style: SubtitleStyle)] {
+        guard !visibleCues.isEmpty else { return [] }
+        var result: [(cue: Cue, style: SubtitleStyle)] = []
+        for entry in visibleCues {
+            if entry.cue.start > ms { break }
+            if ms < entry.cue.end { result.append(entry) }
+        }
+        return result
     }
 }
 struct EditedAsset {
@@ -127,6 +139,7 @@ struct EditedAsset {
         asset=AVMutableComposition(); video=AVMutableVideoComposition(); audio=AVMutableAudioMix()
         var layers: [RenderLayer]=[],parameters: [AVAudioMixInputParameters]=[]
         let places=project.renderPlacements
+        let visibleEndByID=Dictionary(uniqueKeysWithValues:places.map { ($0.clip.id,project.visibleEnd(of:$0)) })
         let mainCount=project.placements.count
         let layerByID=Dictionary(uniqueKeysWithValues:project.layers.map { ($0.id,$0) })
         var urlAssets: [String:AVURLAsset]=[:]
@@ -169,7 +182,7 @@ struct EditedAsset {
             }
             scaleToClipSpeed(target)
             // A split cell that ends before the project keeps showing its last frame (see `visibleEnd`).
-            let held=project.visibleEnd(of:p)-p.end
+            let held=(visibleEndByID[p.clip.id] ?? p.end)-p.end
             if held>0 { try holdFrame(sourceStart:CMTimeSubtract(CMTimeRangeGetEnd(range),sampleDuration),at:CMTime(value:p.end,timescale:1000),duration:CMTime(value:held,timescale:1000)) }
             let layerEntry=layerByID[p.clip.id]
             let isLayer=layerEntry != nil
@@ -214,14 +227,17 @@ struct EditedAsset {
         video.customVideoCompositorClass=EditCompositor.self
         video.renderSize=size; video.frameDuration=frameDuration
         video.colorPrimaries=color.primaries; video.colorTransferFunction=color.transfer; video.colorYCbCrMatrix=color.matrix
-        let boundaries=Set(places.flatMap{[$0.start,$0.end,project.visibleEnd(of:$0)]}+[0,project.duration]).sorted()
+        let boundaries=Set(places.flatMap{[$0.start,$0.end,visibleEndByID[$0.clip.id] ?? $0.end]}+[0,project.duration]).sorted()
         var replacement: CIImage?
         if let path=project.cover?.replacementImagePath {
             guard let image=CIImage(contentsOf:URL(fileURLWithPath:path),options:[.applyOrientationProperty:true]) else { throw SubtitleError.invalid(L("无法读取封面图片：{0}",[path])) }
             replacement=image.transformed(by:CGAffineTransform(translationX:-image.extent.minX,y:-image.extent.minY))
         }
+        let precomputedCues: [(cue: Cue, style: SubtitleStyle)] = subtitles
+            ? project.displayedCues.map { ($0, project.style(for: $0)) }
+            : []
         video.instructions=zip(boundaries,boundaries.dropFirst()).map { a,b in
-            let instruction=EditInstruction(start:a,end:b,layers:layers.filter{$0.placement.start<=a && project.visibleEnd(of:$0.placement)>a},project:project,color:color,subtitles:subtitles,speed:speed)
+            let instruction=EditInstruction(start:a,end:b,layers:layers.filter{$0.placement.start<=a && (visibleEndByID[$0.placement.clip.id] ?? $0.placement.end)>a},project:project,color:color,subtitles:subtitles,speed:speed,precomputedCues:precomputedCues)
             instruction.replacement=replacement; return instruction
         }
     }
@@ -254,6 +270,7 @@ final class EditCompositor: NSObject, AVVideoCompositing {
         let size: CGSize
         let cues: [Cue]
         let styles: [SubtitleStyle]
+        let typewriterLengths: [Int]
         let image: CIImage
     }
     private var subtitleCache: SubtitleCache?
@@ -340,22 +357,35 @@ final class EditCompositor: NSObject, AVVideoCompositing {
             }
             var finalImage=result ?? Self.blackPixel.cropped(to:bounds)
             if instruction.subtitles {
-                let active=instruction.project.active(at:ms)
-                if !active.isEmpty {
-                    let styles=active.map { instruction.project.style(for:$0) }
+                let activeEntries=instruction.activeCues(at:ms)
+                if !activeEntries.isEmpty {
+                    let active=activeEntries.map(\.cue)
+                    let styles=activeEntries.map(\.style)
+                    let continuousAnimation=styles.contains {
+                        guard let effect=$0.effect else { return false }
+                        return effect.isAnimated && effect != .typewriter
+                    }
+                    let typewriterLengths: [Int] = continuousAnimation ? [] : activeEntries.map {
+                        $0.style.effect == .typewriter ? $0.cue.typewriterPrefix(at:ms).utf16.count : -1
+                    }
                     let overlay: CIImage?
-                    let animated=styles.contains { $0.effect?.isAnimated == true }
-                    if !animated,let cached=self.subtitleCache,cached.size == size,cached.cues == active,cached.styles == styles {
+                    if !continuousAnimation,let cached=self.subtitleCache,cached.size == size,cached.cues == active,cached.styles == styles,cached.typewriterLengths == typewriterLengths {
                         overlay=cached.image
                     } else {
-                        guard let cg=CGContext(data:nil,width:Int(size.width),height:Int(size.height),bitsPerComponent:8,bytesPerRow:0,space:Self.sRGBSpace,bitmapInfo:CGImageAlphaInfo.premultipliedLast.rawValue) else { request.finish(with:SubtitleError.invalid(L("无法绘制字幕"))); return }
-                        SubtitleRenderer.draw(cues:active,project:instruction.project,at:ms,size:size,context:cg)
-                        if let image=cg.makeImage() {
-                            let ci=CIImage(cgImage:image)
-                            if !animated { self.subtitleCache=SubtitleCache(size:size,cues:active,styles:styles,image:ci) }
-                            overlay=ci
-                        } else {
+                        let dirty=SubtitleRenderer.dirtyBounds(cues:active,styles:styles,at:ms,size:size)
+                        if dirty.isEmpty {
                             overlay=nil
+                        } else {
+                            guard let cg=CGContext(data:nil,width:Int(dirty.width),height:Int(dirty.height),bitsPerComponent:8,bytesPerRow:0,space:Self.sRGBSpace,bitmapInfo:CGImageAlphaInfo.premultipliedLast.rawValue) else { request.finish(with:SubtitleError.invalid(L("无法绘制字幕"))); return }
+                            cg.translateBy(x:-dirty.minX,y:-dirty.minY)
+                            SubtitleRenderer.draw(cues:active,project:instruction.project,at:ms,size:size,context:cg)
+                            if let image=cg.makeImage() {
+                                let ci=CIImage(cgImage:image).transformed(by:CGAffineTransform(translationX:dirty.minX,y:dirty.minY))
+                                if !continuousAnimation { self.subtitleCache=SubtitleCache(size:size,cues:active,styles:styles,typewriterLengths:typewriterLengths,image:ci) }
+                                overlay=ci
+                            } else {
+                                overlay=nil
+                            }
                         }
                     }
                     if let overlay { finalImage=overlay.composited(over:finalImage) }

@@ -62,6 +62,30 @@ func runServiceChecks(video: URL, directory: URL) throws {
     try require(leftovers.isEmpty,"Cancelled export removes temporary movie")
     do { try VideoExporter().run(project:project,destination:video) {_ in}; throw SubtitleError.invalid("source overwrite should fail") }
     catch { try require(error.localizedDescription.contains("不能覆盖"),"Source video overwrite is rejected") }
+    let playbackEditor=EditorController(); _=playbackEditor.view
+    playbackEditor.project.videoPath=video.path; playbackEditor.project.duration=project.duration
+    playbackEditor.player.replaceCurrentItem(with:AVPlayerItem(asset:asset)); playbackEditor.player.isMuted=true
+    playbackEditor.refresh()
+    try require(playbackEditor.player.rate == 0 && playbackEditor.playButton.image?.accessibilityDescription == L("播放"),"Play button starts in play state")
+    playbackEditor.seek(max(0,project.duration-400))
+    RunLoop.main.run(until:Date().addingTimeInterval(0.3))
+    playbackEditor.togglePlay()
+    try require(playbackEditor.player.rate != 0 && playbackEditor.playButton.image?.accessibilityDescription == L("暂停"),"Play button switches to pause while playing")
+    let endDeadline=Date().addingTimeInterval(3.0)
+    while Date() < endDeadline && (playbackEditor.player.rate != 0 || playbackEditor.playButton.image?.accessibilityDescription != L("播放")) {
+        RunLoop.main.run(until:Date().addingTimeInterval(0.05))
+    }
+    try require(playbackEditor.player.rate == 0 && playbackEditor.playButton.image?.accessibilityDescription == L("播放") && playbackEditor.current >= project.duration-40,"Play button resets to play when playback finishes")
+    playbackEditor.seek(project.duration/2)
+    RunLoop.main.run(until:Date().addingTimeInterval(0.25))
+    try require(playbackEditor.player.rate == 0 && playbackEditor.playButton.image?.accessibilityDescription == L("播放"),"Scrubbing while paused keeps play button in play state")
+    playbackEditor.seek(project.duration)
+    RunLoop.main.run(until:Date().addingTimeInterval(0.25))
+    playbackEditor.togglePlay()
+    RunLoop.main.run(until:Date().addingTimeInterval(0.4))
+    try require(playbackEditor.player.rate != 0 && playbackEditor.playButton.image?.accessibilityDescription == L("暂停") && playbackEditor.current < project.duration-500,"Playing from the end restarts from zero")
+    playbackEditor.togglePlay()
+    try require(playbackEditor.player.rate == 0 && playbackEditor.playButton.image?.accessibilityDescription == L("播放"),"Pausing restores play button")
     print("SERVICE_CHECKS_OK \(passed)")
 }
 

@@ -6,6 +6,7 @@ final class EffectPopUpButton: NSPopUpButton, NSMenuDelegate {
     private var sampleText: String?
     private var sampleColor: RGBA?
     private var showsCaret=true
+    private var previewsDirty=true
     private var previewTimer: Timer?
     private static let loopDuration: Int64=1800
 
@@ -37,17 +38,26 @@ final class EffectPopUpButton: NSPopUpButton, NSMenuDelegate {
             sampleText=sample
             sampleColor=style.effectColor
             showsCaret=style.showsTypewriterCursor
-            for item in itemArray where !item.isSeparatorItem {
-                let effect=item.representedObject as? SubtitleEffect
-                item.image=Self.preview(sample,effect:effect,color:style.effectColor,showsCaret:showsCaret,at:720)
-            }
+            previewsDirty=true
         }
         selectItem(at:itemArray.firstIndex { ($0.representedObject as? SubtitleEffect) == style.effect } ?? 0)
         (cell as? NSPopUpButtonCell)?.menuItem?.title=titleOfSelectedItem ?? ""
     }
 
+    private func ensurePreviewImages() {
+        guard previewsDirty else { return }
+        let sample=sampleText ?? L("花字示例")
+        sampleText=sample
+        previewsDirty=false
+        for item in itemArray where !item.isSeparatorItem {
+            let effect=item.representedObject as? SubtitleEffect
+            item.image=Self.preview(sample,effect:effect,color:sampleColor,showsCaret:showsCaret,at:720)
+        }
+    }
+
     func menuWillOpen(_ menu: NSMenu) {
         previewTimer?.invalidate()
+        ensurePreviewImages()
         guard let sample=sampleText,!NSWorkspace.shared.accessibilityDisplayShouldReduceMotion else { return }
         let start=ProcessInfo.processInfo.systemUptime
         let timer=Timer(timeInterval:1.0/15,repeats:true) { [weak self] timer in

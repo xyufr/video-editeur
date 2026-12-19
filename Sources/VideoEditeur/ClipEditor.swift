@@ -59,7 +59,7 @@ extension EditorController {
     func installPreview(for next: Project) throws {
         resetPendingSeeks()
         guard !next.allClips.isEmpty else {
-            player.pause(); playButton.image=NSImage(systemSymbolName:"play.fill",accessibilityDescription:L("播放"))
+            player.pause(); updatePlayButton(playing:false)
             player.replaceCurrentItem(with:next.isAudioOnly ? try audioOnlyPlayerItem(next) : nil)
             current=next.isAudioOnly ? min(current,max(0,next.duration-1)) : 0
             if next.isAudioOnly { player.seek(to:CMTime(value:current,timescale:1000)) }
@@ -67,7 +67,7 @@ extension EditorController {
         }
         let formats=try MediaProbe.formats(next).0
         let edited=try EditedAsset(project:next,color:formats.last ?? .sdr,subtitles:false)
-        player.pause(); playButton.image=NSImage(systemSymbolName:"play.fill",accessibilityDescription:L("播放"))
+        player.pause(); updatePlayButton(playing:false)
         player.replaceCurrentItem(with:edited.playerItem()); overlay.videoSize=edited.size
         current=min(current,max(0,next.duration-1)); player.seek(to:CMTime(value:current,timescale:1000))
         loadTimelineThumbnails(for:next.allClips)
@@ -123,13 +123,28 @@ extension EditorController {
         } else if let selectedID=selectedClip {
             if let layer=project.layers.first(where:{$0.id == selectedID}) {
                 inside = !layer.isLocked && current>layer.start && current<layer.end
-            } else if !project.isVideoLocked,let p=project.placements.first(where:{$0.clip.id == selectedID}) {
-                inside = current>p.start && current<p.end
+            } else if !project.isVideoLocked {
+                var found=false, cursor: Int64=0
+                for (i,clip) in project.clips.enumerated() {
+                    let start=cursor+clip.gap-(i == 0 ? 0 : clip.transition)
+                    let end=start+clip.duration
+                    cursor=end
+                    if clip.id == selectedID { found = current>start && current<end; break }
+                }
+                inside=found
             } else {
                 inside = false
             }
         } else if !project.isVideoLocked {
-            inside = project.placements.contains(where:{ current>$0.start && current<$0.end })
+            var found=false, cursor: Int64=0
+            for (i,clip) in project.clips.enumerated() {
+                let start=cursor+clip.gap-(i == 0 ? 0 : clip.transition)
+                let end=start+clip.duration
+                cursor=end
+                if current>start && current<end { found=true; break }
+                if start >= current { break }
+            }
+            inside=found
         } else {
             inside = false
         }

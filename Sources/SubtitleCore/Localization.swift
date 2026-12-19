@@ -581,6 +581,8 @@ public enum UILocalization {
         "撤销": "Undo",
         "播放": "Play",
         "播放 / 暂停（空格）": "Play / Pause (Space)",
+        "全屏预览": "Full Screen Preview",
+        "退出全屏（Esc）": "Exit Full Screen (Esc)",
         "文件": "File",
         "文字 {0}": "Text {0}",
         "文字在字幕框内左对齐、居中或右对齐": "Align text left, center or right within its box",

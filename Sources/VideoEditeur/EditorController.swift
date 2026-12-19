@@ -18,12 +18,17 @@ final class EditorController: NSViewController, NSTableViewDataSource, NSTableVi
     private var pendingSeekTime: CMTime?
     private var seekGeneration=0
     private var lastTimeLabelState: (current: Int64, duration: Int64)?
+    private var lastPlayButtonState: (playing: Bool, language: InterfaceLanguage)?
     private var lastOverlayActiveIDs: [UUID]?
+    private var lastOverlayTypewriterLengths: [Int]?
     private var lastOverlaySelected: UUID?
     private var lastOverlayDividers=true
+    private var lastOverlayDividerState: [SplitDivider]=[]
     private var lastOverlayEraseMode=false
     private var lastOverlayGeneration = -1
     private var overlayEditGeneration = 0
+    private var availableFontFamilies=Set<String>()
+    private var fontFamilyCache: [String:String]=[:]
     var deleteButton: NSButton?
     var cutButtons: [NSButton]=[]
     var selectedMusic: UUID?
@@ -39,12 +44,23 @@ final class EditorController: NSViewController, NSTableViewDataSource, NSTableVi
     let history=UndoManager()
     let player=AVPlayer()
     var observer: Any?
+    private var playerRateObservation: NSKeyValueObservation?
+    private var playbackEndObserver: NSObjectProtocol?
     private var deleteKeyMonitor: Any?
     private var playbackKeyMonitor: Any?
     private var nudgeKeyMonitor: Any?
     private var blankClickMonitor: Any?
     private var deselectedCueIDs: Set<UUID>?
-    deinit { localLibraryJob?.cancel(); thumbnailJob?.cancel(); if let deleteKeyMonitor { NSEvent.removeMonitor(deleteKeyMonitor) }; if let playbackKeyMonitor { NSEvent.removeMonitor(playbackKeyMonitor) }; if let blankClickMonitor { NSEvent.removeMonitor(blankClickMonitor) }; if let nudgeKeyMonitor { NSEvent.removeMonitor(nudgeKeyMonitor) } }
+    deinit {
+        localLibraryJob?.cancel(); thumbnailJob?.cancel()
+        if let observer { player.removeTimeObserver(observer) }
+        playerRateObservation?.invalidate()
+        if let playbackEndObserver { NotificationCenter.default.removeObserver(playbackEndObserver) }
+        if let deleteKeyMonitor { NSEvent.removeMonitor(deleteKeyMonitor) }
+        if let playbackKeyMonitor { NSEvent.removeMonitor(playbackKeyMonitor) }
+        if let blankClickMonitor { NSEvent.removeMonitor(blankClickMonitor) }
+        if let nudgeKeyMonitor { NSEvent.removeMonitor(nudgeKeyMonitor) }
+    }
     var generation: GenerationJob?
     var retryDirectory: URL?
     var subtitleFileRetryDirectory: URL?
@@ -54,6 +70,10 @@ final class EditorController: NSViewController, NSTableViewDataSource, NSTableVi
     var autosave: DispatchWorkItem?
     let root=LayoutView(), header=NSView(), left=NSView(), center=DropView(), right=NSView(), bottom=NSView()
     let preview=AVPlayerView(), overlay=PreviewOverlay(), table=SubtitleTableView(), tableScroll=AutoHidingScrollView()
+    let previewStage=PreviewStage()
+    lazy var fullScreenButton=ActionButton(L("全屏预览"),symbol:"arrow.up.left.and.arrow.down.right") { [weak self] in
+        self?.toggleFullScreenPreview()
+    }
     let panelDivider=PanelDivider(), leftDivider=PanelDivider(), rightDivider=PanelDivider()
     var mediaPanelWidth: CGFloat=CGFloat(max(250,UserDefaults.standard.double(forKey:"editor.mediaWidth")))
     var propertyPanelWidth: CGFloat=CGFloat(max(300,UserDefaults.standard.object(forKey:"editor.propertyWidth") == nil ? 300 : UserDefaults.standard.double(forKey:"editor.propertyWidth")))
@@ -130,8 +150,18 @@ final class EditorController: NSViewController, NSTableViewDataSource, NSTableVi
     }
     func syncLibrarySelection() {
         guard !showsGrid else { return }
-        let cue=project.cues.first{$0.id == selected}
-        let index=cue.flatMap { cue in libraryEntries.firstIndex{$0.contains(cue)} }
+        guard let cue=project.cues.first(where:{ $0.id == selected }) else {
+            setTableSelection([]); return
+        }
+        let index: Int?
+        if let trackID=cue.trackID {
+            let base = hasTimelineMedia ? project.subtitleLanguages.count : 0
+            index = project.tracks.firstIndex(where:{ $0.id == trackID }).map { base + $0 }
+        } else if hasTimelineMedia {
+            index = project.subtitleLanguages.firstIndex(of:cue.language)
+        } else {
+            index = nil
+        }
         setTableSelection(index.map{IndexSet(integer:$0)} ?? [])
     }
     var syncingSelection=false
@@ -230,7 +260,13 @@ final class EditorController: NSViewController, NSTableViewDataSource, NSTableVi
         let add=ActionButton(L("添加"),symbol:"plus",action:{[weak self] in self?.addLibraryItem()}); add.identifier=NSUserInterfaceItemIdentifier("add"); left.addSubview(add)
         let delete=ActionButton(L("删除字幕"),symbol:"trash",action:{[weak self] in self?.deleteSubtitle()}); delete.identifier=NSUserInterfaceItemIdentifier("delete"); deleteButton=delete; left.addSubview(delete)
         center.drop={[weak self] in self?.loadVideo($0)}
-        preview.player=player; preview.allowsVideoFrameAnalysis=false; preview.controlsStyle = .none; preview.videoGravity = .resizeAspect; center.addSubview(preview); center.addSubview(overlay); center.addSubview(coverPoster)
+        preview.player=player; preview.allowsVideoFrameAnalysis=false; preview.controlsStyle = .none; preview.videoGravity = .resizeAspect
+        center.addSubview(previewStage)
+        for layer in [preview,overlay,coverPoster] as [NSView] {
+            layer.frame=previewStage.bounds; previewStage.addSubview(layer)
+        }
+        fullScreenButton.identifier=NSUserInterfaceItemIdentifier("fullScreenPreview")
+        fullScreenButton.style(.plain,iconSize:15); center.addSubview(fullScreenButton)
         let eraseButton=ActionButton(L("区域去字"),symbol:"eraser",action:{[weak self] in self?.beginRegionErase()}); eraseButton.setButtonType(.pushOnPushOff); eraseButton.setAccessibilityLabel(L("区域去字")); eraseButton.identifier=NSUserInterfaceItemIdentifier("regionErase"); eraseButton.toolTip=L("框选原视频文字，松开鼠标后设置去字方式"); center.addSubview(eraseButton)
         let coverButton=ActionButton(L("封面"),symbol:"photo",action:{[weak self] in self?.showCoverMenu()}); coverButton.identifier=NSUserInterfaceItemIdentifier("cover"); coverButton.setAccessibilityLabel(L("MP4 封面")); center.addSubview(coverButton)
         overlay.onEraseStarted={[weak self] point in self?.sampleEraseColor(at:point) }
@@ -370,8 +406,18 @@ final class EditorController: NSViewController, NSTableViewDataSource, NSTableVi
         root.onLayout={[weak self] in self?.layoutEditor()}
         observer=player.addPeriodicTimeObserver(forInterval:CMTime(value:1,timescale:30),queue:.main) {[weak self] time in
             guard let self else { return }; let seconds=CMTimeGetSeconds(time); guard seconds.isFinite else { return }
-            self.current=Int64(seconds*1000); self.refreshPlayback()
-            if self.current >= self.project.duration-40, self.player.rate == 0 { self.playButton.image=NSImage(systemSymbolName:"play.fill",accessibilityDescription:L("播放")) }
+            let ms=Int64(seconds*1000)
+            self.current=self.project.duration > 0 ? max(0,min(self.project.duration,ms)) : max(0,ms)
+            self.refreshPlayback()
+        }
+        playerRateObservation=player.observe(\.rate,options:[.new]) { [weak self] _,_ in
+            DispatchQueue.main.async { self?.refreshPlayback() }
+        }
+        playbackEndObserver=NotificationCenter.default.addObserver(forName:.AVPlayerItemDidPlayToEndTime,object:nil,queue:.main) { [weak self] notification in
+            guard let self,let item=notification.object as? AVPlayerItem,item === self.player.currentItem else { return }
+            if self.project.duration > 0 { self.current=self.project.duration }
+            self.player.pause()
+            self.refreshPlayback()
         }
         blankClickMonitor=NSEvent.addLocalMonitorForEvents(matching:.leftMouseDown) { [weak self] event in
             guard let self,let window=self.view.window,event.window === window,window.attachedSheet == nil,NSApp.modalWindow == nil else { return event }
@@ -395,11 +441,14 @@ final class EditorController: NSViewController, NSTableViewDataSource, NSTableVi
             return nil
         }
         playbackKeyMonitor=NSEvent.addLocalMonitorForEvents(matching:.keyDown) { [weak self] event in
-            guard let self,let window=self.view.window,event.window === window,
+            guard let self,let window=self.previewStage.window,event.window === window,
                   window.isKeyWindow,window.attachedSheet == nil,NSApp.modalWindow == nil,
-                  event.keyCode == 49,
                   event.modifierFlags.intersection([.command,.control,.option,.shift]).isEmpty,
-                  !(window.firstResponder is NSText),self.hasTimelineMedia else { return event }
+                  !(window.firstResponder is NSText) else { return event }
+            if event.keyCode == 53,self.previewStage.isInFullScreenMode {
+                self.toggleFullScreenPreview(); return nil
+            }
+            guard event.keyCode == 49,self.hasTimelineMedia else { return event }
             // Consume repeats too: holding Space should toggle playback only once.
             if !event.isARepeat { self.togglePlay() }
             return nil
@@ -496,15 +545,18 @@ final class EditorController: NSViewController, NSTableViewDataSource, NSTableVi
         left.subviews.first{$0.identifier?.rawValue == "add"}?.frame=NSRect(x:12,y:47,width:34,height:30)
         left.subviews.first{$0.identifier?.rawValue == "delete"}?.frame=NSRect(x:50,y:47,width:34,height:30)
         let cw=center.bounds.width
-        preview.frame=NSRect(x:10,y:80,width:cw-20,height:max(100,paneH-90)); overlay.frame=preview.frame; coverPoster.frame=preview.frame
-        emptyPreview.frame=preview.frame
-        let narrow=cw < 420
-        playButton.frame=NSRect(x:14,y:12,width:34,height:32)
+        emptyPreview.frame=NSRect(x:10,y:80,width:cw-20,height:max(100,paneH-90))
+        let narrow=cw < 450
+        if !previewStage.isInFullScreenMode {
+            previewStage.frame=emptyPreview.frame
+            playButton.frame=NSRect(x:14,y:12,width:34,height:32)
+            timeLabel.frame=NSRect(x:narrow ? 14 : 138,y:narrow ? 44 : 17,width:178,height:19)
+            fullScreenButton.frame=NSRect(x:cw-48,y:12,width:34,height:32)
+            scrub.frame=NSRect(x:14,y:narrow ? 61 : 54,width:cw-28,height:16)
+        }
         playbackSpeedChoice.frame=NSRect(x:56,y:14,width:74,height:26)
-        timeLabel.frame=NSRect(x:narrow ? 14 : 138,y:narrow ? 44 : 17,width:178,height:19)
-        center.subviews.first{$0.identifier?.rawValue == "regionErase"}?.frame=NSRect(x:cw-48,y:12,width:34,height:32)
-        coverButton?.frame=NSRect(x:cw-86,y:12,width:34,height:32)
-        scrub.frame=NSRect(x:14,y:narrow ? 61 : 54,width:cw-28,height:16)
+        center.subviews.first{$0.identifier?.rawValue == "regionErase"}?.frame=NSRect(x:cw-86,y:12,width:34,height:32)
+        coverButton?.frame=NSRect(x:cw-124,y:12,width:34,height:32)
         emptyInspector.frame=NSRect(x:10,y:12,width:rightW-20,height:paneH-58)
         let wasAtTop=inspectorScroll.documentVisibleRect.maxY >= inspector.bounds.maxY-1
         inspectorScroll.frame=NSRect(x:14,y:16,width:max(0,rightW-28),height:max(0,paneH-60))
@@ -566,9 +618,10 @@ final class EditorController: NSViewController, NSTableViewDataSource, NSTableVi
         textEditor.frame=NSRect(x:0,y:0,width:242,height:94); textEditor.minSize=NSSize(width:0,height:94); textEditor.maxSize=NSSize(width:CGFloat.greatestFiniteMagnitude,height:10000); textEditor.autoresizingMask=[.width]
         textEditor.isVerticallyResizable=true; textEditor.isHorizontallyResizable=false; textEditor.textContainer?.widthTracksTextView=true; textEditor.textContainerInset=NSSize(width:12,height:8); textEditor.textContainer?.lineFragmentPadding=0
         textEditor.font = .systemFont(ofSize:14); textEditor.backgroundColor=Theme.color { $0.input }; textEditor.textColor=themeText; textEditor.insertionPointColor=themeText; textEditor.isRichText=false; textEditor.delegate=self; add(scroll,height:98)
-        heading(L("时间 · 秒")); row(L("开始"),startField); row(L("结束"),endField)
         heading(L("字体与样式"))
-        fontChoice.addItems(withTitles:NSFontManager.shared.availableFontFamilies.sorted()); row(L("字体"),fontChoice)
+        let fontFamilies=NSFontManager.shared.availableFontFamilies.sorted()
+        availableFontFamilies=Set(fontFamilies)
+        fontChoice.addItems(withTitles:fontFamilies); row(L("字体"),fontChoice)
         alignmentChoice.font = .systemFont(ofSize:11); alignmentChoice.selectedSegment=1; alignmentChoice.toolTip=L("文字在字幕框内左对齐、居中或右对齐"); row(L("对齐"),alignmentChoice)
         styleTraits.setToolTip(L("粗体（字体无粗体时加粗描画）"),forSegment:0); styleTraits.setToolTip(L("斜体（字体无斜体时倾斜描画）"),forSegment:1)
         styleTraits.segmentDistribution = .fillEqually; row(L("字形"),styleTraits)
@@ -589,6 +642,7 @@ final class EditorController: NSViewController, NSTableViewDataSource, NSTableVi
         heading(L("位置 · %，Y 从底部计算")); row(L("水平 X"),xField); row(L("垂直 Y"),yField)
         add(label(L("位置和样式自动应用于同轨全部文字"),size:10,color:accent),height:18)
         add(label(L("四角调字号 · 左右手柄调宽度"),size:10,color:muted),height:18)
+        heading(L("时间 · 秒")); row(L("开始"),startField); row(L("结束"),endField)
         inspector.translatesAutoresizingMaskIntoConstraints=true
         inspector.frame=NSRect(x:0,y:0,width:250,height:inspector.fittingSize.height)
     }
@@ -700,6 +754,7 @@ final class EditorController: NSViewController, NSTableViewDataSource, NSTableVi
         if deleteButton?.isEnabled != canDelete { deleteButton?.isEnabled=canDelete }
     }
     func refresh() {
+        if previewStage.isInFullScreenMode && !hasTimelineMedia { toggleFullScreenPreview() }
         footageSearchProjectChanged()
         if let id=selectedClip,!project.allClips.contains(where:{$0.id == id}) { selectedClip=nil }
         let document: NSView=showsGrid ? mediaGrid : table
@@ -722,7 +777,7 @@ final class EditorController: NSViewController, NSTableViewDataSource, NSTableVi
         if showsMedia,let id=selectedMusic,let index=libraryEntries.firstIndex(where:{$0.musicID == id}) { setTableSelection(IndexSet(integer:index)) }
         (center.subviews.first{$0.identifier?.rawValue == "regionErase"} as? NSButton)?.isEnabled = !busy && !project.allClips.isEmpty
         refreshRegionEraseButton(); refreshCoverButton(); refreshCoverPoster()
-        overlay.editingEnabled = !busy; timeline.editingEnabled = !busy
+        overlay.editingEnabled = !busy && !previewStage.isInFullScreenMode; timeline.editingEnabled = !busy
         overlayEditGeneration &+= 1
         overlay.project=project; overlay.selected=player.rate == 0 ? selected : nil; overlay.showsDividers=player.rate == 0; overlay.time=current; overlay.needsDisplay=true
         let chosen=textTrackChoice.selectedItem?.representedObject as? UUID
@@ -737,6 +792,7 @@ final class EditorController: NSViewController, NSTableViewDataSource, NSTableVi
         timeline.project=project; timeline.selectedClip=selectedClip; timeline.selected=selected; timeline.current=current; resizeTimeline()
         emptyPreview.isHidden=hasTimelineMedia; preview.isHidden = !hasTimelineMedia
         emptyPreview.choose.isEnabled = !busy; playButton.isEnabled=hasTimelineMedia
+        fullScreenButton.isEnabled=hasTimelineMedia
         languageChoice.isEnabled = !busy
         (left.subviews.first{$0.identifier?.rawValue == "delete"})?.isHidden=showsGrid
         (header.subviews.first{$0.identifier?.rawValue == "newProject"} as? NSButton)?.isEnabled = !busy
@@ -750,6 +806,12 @@ final class EditorController: NSViewController, NSTableViewDataSource, NSTableVi
         (left.subviews.first{$0.identifier?.rawValue == "delete"} as? NSButton)?.isEnabled = !busy && selected != nil
         refreshPlayback()
     }
+    func updatePlayButton(playing: Bool) {
+        let state=(playing:playing,language:InterfaceLanguage.current)
+        if let last=lastPlayButtonState,last.playing == state.playing,last.language == state.language { return }
+        lastPlayButtonState=state
+        playButton.image=NSImage(systemSymbolName:playing ? "pause.fill" : "play.fill",accessibilityDescription:L(playing ? "暂停" : "播放"))
+    }
     func refreshPlayback() {
         refreshCutButtons()
         let timeState=(current,project.duration)
@@ -758,9 +820,11 @@ final class EditorController: NSViewController, NSTableViewDataSource, NSTableVi
             timeLabel.stringValue="\(SRT.timestamp(current).replacingOccurrences(of:",",with:".")) / \(SRT.timestamp(project.duration).prefix(8))"
         }
         let playing = player.rate != 0
+        if timeline.isPlaying != playing { timeline.isPlaying=playing }
+        updatePlayButton(playing:playing)
         let activeCues = project.active(at:current)
         if playing { followCurrentSubtitles(active:activeCues) }
-        let previewSelection=playing ? nil : selected
+        let previewSelection=playing || previewStage.isInFullScreenMode ? nil : selected
         if overlay.selected != previewSelection {
             overlay.selected=previewSelection
             overlay.window?.invalidateCursorRects(for:overlay)
@@ -768,21 +832,33 @@ final class EditorController: NSViewController, NSTableViewDataSource, NSTableVi
         refreshCoverPosterVisibility()
         scrub.doubleValue=Double(current)
         overlay.time=current
-        let showsDividers = !playing
+        let showsDividers = !playing && !previewStage.isInFullScreenMode
         overlay.showsDividers=showsDividers
         let activeIDs=activeCues.map(\.id)
-        let overlayDirty = !playing
-            || activeCues.contains { project.style(for:$0).effect?.isAnimated == true }
+        let hasContinuousAnimation=activeCues.contains {
+            guard let effect=project.style(for:$0).effect else { return false }
+            return effect.isAnimated && effect != .typewriter
+        }
+        let typewriterLengths: [Int] = hasContinuousAnimation ? [] : activeCues.map {
+            project.style(for:$0).effect == .typewriter ? $0.typewriterPrefix(at:current).utf16.count : -1
+        }
+        let hasSplitFrames = showsDividers && !overlay.eraseMode && project.allClips.contains { $0.frame != nil }
+        let currentDividers = hasSplitFrames ? project.splitDividers(at:current) : []
+        let overlayDirty = hasContinuousAnimation
             || lastOverlayGeneration != overlayEditGeneration
             || lastOverlayActiveIDs != activeIDs
+            || lastOverlayTypewriterLengths != typewriterLengths
             || lastOverlaySelected != previewSelection
             || lastOverlayDividers != showsDividers
+            || lastOverlayDividerState != currentDividers
             || lastOverlayEraseMode != overlay.eraseMode
         if overlayDirty {
             lastOverlayGeneration=overlayEditGeneration
             lastOverlayActiveIDs=activeIDs
+            lastOverlayTypewriterLengths=typewriterLengths
             lastOverlaySelected=previewSelection
             lastOverlayDividers=showsDividers
+            lastOverlayDividerState=currentDividers
             lastOverlayEraseMode=overlay.eraseMode
             overlay.needsDisplay=true
         }
@@ -799,8 +875,11 @@ final class EditorController: NSViewController, NSTableViewDataSource, NSTableVi
         guard let cue=selectedCue else { selectionLabel.stringValue=L("选择字幕开始编辑"); textEditor.string=""; textEditor.isEditable=false; return }
         textEditor.isEditable=enabled; selectionLabel.stringValue="\(project.tracks.first(where:{$0.id == cue.trackID})?.name ?? (cue.language.title+" · "+L("字幕"))) · \(cue.style == nil ? L("轨道样式") : L("自定义样式"))"
         textEditor.string=cue.text; startField.stringValue=String(format:"%.3f",Double(cue.start)/1000); endField.stringValue=String(format:"%.3f",Double(cue.end)/1000)
-        let s=project.style(for:cue); let family=NSFont(name:s.font,size:12)?.familyName ?? s.font
-        if fontChoice.itemTitles.contains(family) { fontChoice.selectItem(withTitle:family) }
+        let s=project.style(for:cue)
+        let family: String
+        if let cached=fontFamilyCache[s.font] { family=cached }
+        else { let resolved=NSFont(name:s.font,size:12)?.familyName ?? s.font; fontFamilyCache[s.font]=resolved; family=resolved }
+        if availableFontFamilies.contains(family) { fontChoice.selectItem(withTitle:family) }
         alignmentChoice.selectedSegment=SubtitleAlignment.allCases.firstIndex(of:s.textAlignment) ?? 1
         widthField.stringValue=s.width.map { String(format:"%.1f",$0*100) } ?? ""
         sizeField.stringValue=String(format:"%.1f",s.size); outlineField.stringValue=String(format:"%.1f",s.outlineWidth); xField.stringValue=String(format:"%.1f",s.x*100); yField.stringValue=String(format:"%.1f",s.y*100)
@@ -850,7 +929,8 @@ final class EditorController: NSViewController, NSTableViewDataSource, NSTableVi
         var next=project; edit(&next.cues[i],project); commit(next)
     }
     func pauseForEditing() {
-        if player.rate != 0 { player.pause(); playButton.image=NSImage(systemSymbolName:"play.fill",accessibilityDescription:L("播放")); refreshPlayback() }
+        if player.rate != 0 { player.pause(); refreshPlayback() }
+        else { updatePlayButton(playing:false) }
     }
     func textDidBeginEditing(_ notification: Notification) { pauseForEditing() }
     func controlTextDidBeginEditing(_ notification: Notification) { pauseForEditing() }
@@ -1073,8 +1153,19 @@ final class EditorController: NSViewController, NSTableViewDataSource, NSTableVi
     }
     @objc func togglePlay() {
         guard hasTimelineMedia else { return }
-        if player.rate == 0 { cancelRegionErase(); if current >= project.duration-40 { seek(0) }; player.currentItem?.audioTimePitchAlgorithm = .spectral; player.playImmediately(atRate:playbackSpeed); playButton.image=NSImage(systemSymbolName:"pause.fill",accessibilityDescription:L("暂停")) }
-        else { player.pause(); playButton.image=NSImage(systemSymbolName:"play.fill",accessibilityDescription:L("播放")) }
+        if player.rate == 0 {
+            cancelRegionErase()
+            if current >= project.duration-40 {
+                resetPendingSeeks()
+                current=0
+                player.seek(to:.zero,toleranceBefore:.zero,toleranceAfter:.zero)
+                followCurrentSubtitles()
+            }
+            player.currentItem?.audioTimePitchAlgorithm = .spectral
+            player.playImmediately(atRate:playbackSpeed)
+        } else {
+            player.pause()
+        }
         refreshPlayback()
     }
     @objc func playbackSpeedChanged(_ sender: NSPopUpButton) {
@@ -1229,7 +1320,7 @@ final class EditorController: NSViewController, NSTableViewDataSource, NSTableVi
         overlay.videoSize=CGSize(width:16,height:9); overlay.hitBoxes=[]
         languageChoice.selectedSegment=0
         generateButton.title=L("生成字幕")
-        playButton.image=NSImage(systemSymbolName:"play.fill",accessibilityDescription:L("播放"))
+        updatePlayButton(playing:false)
         for field in [startField,endField,sizeField,widthField,outlineField,xField,yField] { field.stringValue="" }
         fontChoice.selectItem(at:0); alignmentChoice.selectedSegment=1
         textColor.color = .white; outlineColor.color = .black; backgroundColor.color = .clear
@@ -1365,7 +1456,7 @@ final class EditorController: NSViewController, NSTableViewDataSource, NSTableVi
         let generationProject=generated
         project=generated
         timeline.subtitleTracksRequested=true
-        generation=job; retryDirectory=job.directory; UserDefaults.standard.set(job.directory.path,forKey:"pendingJob"); setBusy(true); player.pause()
+        generation=job; retryDirectory=job.directory; UserDefaults.standard.set(job.directory.path,forKey:"pendingJob"); player.pause(); setBusy(true)
         DispatchQueue.global(qos:.userInitiated).async { [weak self] in
             do {
                 // On-screen subtitles read the picture; speech needs the edited audio.

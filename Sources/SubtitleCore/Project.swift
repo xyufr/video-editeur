@@ -9,7 +9,7 @@ public struct GenerationLanguages: Codable, Equatable {
     public var target: Language
     public init(source: Language = .fr, target: Language = .zh) { self.source=source; self.target=target }
 }
-public struct RGBA: Codable, Equatable {
+public struct RGBA: Codable, Equatable, Hashable {
     public var r: Double; public var g: Double; public var b: Double; public var a: Double
     public init(_ r: Double, _ g: Double, _ b: Double, _ a: Double = 1) { self.r=r; self.g=g; self.b=b; self.a=a }
     public static let white = RGBA(1,1,1), black = RGBA(0,0,0), clear = RGBA(0,0,0,0)
@@ -74,7 +74,7 @@ public enum SubtitleEffect: String, Codable, CaseIterable {
         }
     }
 }
-public struct SubtitleStyle: Codable, Equatable {
+public struct SubtitleStyle: Codable, Equatable, Hashable {
     /// Missing in older projects; centered by default.
     public var alignment: SubtitleAlignment? = nil
     public var textAlignment: SubtitleAlignment { alignment ?? .center }
@@ -261,11 +261,12 @@ public struct Project: Codable, Equatable {
         cues.filter { visible($0) }.sorted { $0.start == $1.start ? $0.language.rawValue < $1.language.rawValue : $0.start < $1.start }
     }
     public func active(at ms: Int64) -> [Cue] {
-        let hiddenTrackIDs: Set<UUID> = tracks.isEmpty ? [] : Set(tracks.compactMap { $0.isHidden ? $0.id : nil })
+        let hasHiddenTracks = tracks.contains(where: \.isHidden)
+        let hiddenTrackIDs: Set<UUID> = hasHiddenTracks ? Set(tracks.compactMap { $0.isHidden ? $0.id : nil }) : []
         var result: [Cue] = []
         for cue in cues where cue.start <= ms && ms < cue.end {
             if let trackID = cue.trackID {
-                if hiddenTrackIDs.contains(trackID) { continue }
+                if hasHiddenTracks && hiddenTrackIDs.contains(trackID) { continue }
             } else if !visible(cue.language) {
                 continue
             }

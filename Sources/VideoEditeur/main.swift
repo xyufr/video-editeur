@@ -84,6 +84,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     }
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { true }
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
+        if editor.previewStage.isInFullScreenMode { editor.toggleFullScreenPreview() }
         if editor.busy {
             let alert=NSAlert(); alert.messageText=L("任务正在进行"); alert.informativeText=L("退出会取消当前任务，已完成字幕仍会保存。"); alert.addButton(withTitle:L("取消任务并退出")); alert.addButton(withTitle:L("继续工作"))
             if alert.runModal() != .alertFirstButtonReturn { return .terminateCancel }
@@ -145,14 +146,30 @@ if CommandLine.arguments.count == 2,CommandLine.arguments[1] == "--mcp" {
     RunLoop.current.run(until:Date().addingTimeInterval(0.2))
     guard editor.project == Project(), editor.projectURL == nil,
           editor.retryDirectory == nil, editor.player.currentItem == nil,
-          editor.openProjectButton.isEnabled, !editor.saveButton.isEnabled,
+          editor.openProjectButton.isEnabled, !editor.saveButton.isEnabled, !editor.fullScreenButton.isEnabled,
           editor.timeline.subtitleRowCount == 0, editor.selected == nil else {
         fputs("Startup did not create an empty project\n",stderr); exit(1)
     }
     editor.project.videoPath="/tmp/example.mov"; editor.refresh()
     guard editor.saveButton.isEnabled else { fputs("Save disabled with project content\n",stderr); exit(1) }
+    let fullScreen=editor.fullScreenButton
+    editor.propertyPanelWidth=editor.view.bounds.width
+    editor.timelinePanelHeight=260.5
+    editor.layoutEditor()
+    guard fullScreen.isEnabled,fullScreen.image != nil,fullScreen.imagePosition == .imageOnly,
+          fullScreen.toolTip == L("全屏预览") else {
+        fputs("Invalid full-screen icon or tooltip: \(String(describing:fullScreen.toolTip))\n",stderr); exit(1)
+    }
+    guard let erase=editor.center.subviews.first(where:{$0.identifier?.rawValue == "regionErase"}),
+          let cover=editor.coverButton,cover.frame.maxX<erase.frame.minX,erase.frame.maxX<fullScreen.frame.minX,
+          editor.center.bounds.contains(fullScreen.frame),!editor.timeLabel.frame.intersects(cover.frame) else {
+        fputs("Overlapping preview controls in \(editor.center.bounds)\n",stderr); exit(1)
+    }
+    guard editor.preview.frame == editor.overlay.frame,editor.overlay.frame == editor.previewStage.bounds else {
+        fputs("Preview \(editor.preview.frame) and overlay \(editor.overlay.frame) must fill \(editor.previewStage.bounds)\n",stderr); exit(1)
+    }
     editor.project=Project(); editor.refresh()
-    guard !editor.saveButton.isEnabled else { fputs("Save enabled after clearing project\n",stderr); exit(1) }
+    guard !editor.saveButton.isEnabled,!fullScreen.isEnabled else { fputs("Save or preview enabled after clearing project\n",stderr); exit(1) }
     print("STARTUP_OK blank project, no media, no retry, hidden subtitle rows, Open and Save states")
     exit(0)
 } else if CommandLine.arguments.count >= 3,CommandLine.arguments[1] == "--check-music" {

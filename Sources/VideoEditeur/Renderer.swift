@@ -10,12 +10,45 @@ extension RGBA {
 }
 /// Both preview and export draw in bottom-left video coordinates with this renderer.
 enum SubtitleRenderer {
+    private static let sRGBSpace = CGColorSpace(name: CGColorSpace.sRGB)!
+    private static let cacheLock = NSLock()
+    private struct FaceKey: Hashable {
+        let font: String
+        let sizeBits: UInt64
+        let bold: Bool
+        let italic: Bool
+        let coverageText: String
+    }
+    private struct BoxKey: Hashable {
+        let text: String
+        let style: SubtitleStyle
+        let widthBits: UInt64
+        let heightBits: UInt64
+    }
+    private struct CachedBox {
+        let attributed: NSAttributedString
+        let anchor: CGRect
+        let pad: CGFloat
+        var backgroundOffsetRect: CGRect?
+        var textLines: [CGRect]?
+    }
+    private static var faceCache: [FaceKey: (NSFont, Bool, Bool)] = [:]
+    private static var boxCache: [BoxKey: CachedBox] = [:]
+
     static func box(cue: Cue, project: Project, size: CGSize) -> (NSAttributedString, CGRect, CGFloat) {
         box(cue: cue, style: project.style(for: cue), size: size)
     }
-    static func box(cue: Cue, style s: SubtitleStyle, size: CGSize) -> (NSAttributedString, CGRect, CGFloat) {
+    private static func cachedBox(text rawText: String, style s: SubtitleStyle, size: CGSize) -> (BoxKey, CachedBox) {
+        let key = BoxKey(text: rawText, style: s, widthBits: Double(size.width).bitPattern, heightBits: Double(size.height).bitPattern)
+        cacheLock.lock()
+        if let hit = boxCache[key] {
+            cacheLock.unlock()
+            return (key, hit)
+        }
+        cacheLock.unlock()
+
         let scale = size.height / 1080
-        let (font, syntheticBold, oblique) = face(style: s, size: s.size*scale, text: cue.text)
+        let (font, syntheticBold, oblique) = face(style: s, size: s.size*scale, text: rawText)
         let paragraph = NSMutableParagraphStyle(); paragraph.alignment = s.textAlignment == .left ? .left : (s.textAlignment == .right ? .right : .center); paragraph.lineBreakMode = .byWordWrapping
         var attributes: [NSAttributedString.Key:Any] = [.font:font,.foregroundColor:s.color.ns,.paragraphStyle:paragraph,
             .strokeColor:s.outline.ns,.strokeWidth: -s.outlineWidth / max(s.size,1) * 100]
@@ -39,17 +72,34 @@ enum SubtitleRenderer {
             attributes[Self.syntheticBoldKey]=true
             attributes[.kern]=font.pointSize*0.02
         }
-        let text=NSAttributedString(string:cue.text,attributes:attributes)
+        let text=NSAttributedString(string:rawText,attributes:attributes)
         let pad = 10*scale, maxWidth = max(1,size.width*(s.width ?? 0.90) - pad*2)
         let bounds = text.boundingRect(with: CGSize(width: maxWidth, height: size.height), options: [.usesLineFragmentOrigin, .usesFontLeading])
         let w = s.width.map { size.width*$0 } ?? min(size.width, ceil(bounds.width)+pad*2), h = min(size.height, ceil(bounds.height)+pad*1.2)
-        return (text, VideoGeometry.anchoredBox(size: CGSize(width:w,height:h), video:size, x:s.x, y:s.y),pad)
+        let anchor = VideoGeometry.anchoredBox(size: CGSize(width:w,height:h), video:size, x:s.x, y:s.y)
+        let entry = CachedBox(attributed: text, anchor: anchor, pad: pad, backgroundOffsetRect: nil, textLines: nil)
+        cacheLock.lock()
+        if boxCache.count >= 256 { boxCache.removeAll(keepingCapacity: true) }
+        boxCache[key] = entry
+        cacheLock.unlock()
+        return (key, entry)
+    }
+    static func box(cue: Cue, style s: SubtitleStyle, size: CGSize) -> (NSAttributedString, CGRect, CGFloat) {
+        let (_, entry) = cachedBox(text: cue.text, style: s, size: size)
+        return (entry.attributed, entry.anchor, entry.pad)
     }
     /// Stroke width (percent of the font size) that thickens glyphs of fonts without a bold face.
     static let syntheticBoldWidth=3.0
     static let syntheticBoldKey=NSAttributedString.Key("VideoEditeurSyntheticBold")
     /// The style's font with bold/italic; flags say when the font has no such face and drawing must fake it.
     static func face(style s: SubtitleStyle, size: CGFloat, text: String = "") -> (NSFont, syntheticBold: Bool, oblique: Bool) {
+        let key = FaceKey(font: s.font, sizeBits: Double(size).bitPattern, bold: s.isBold, italic: s.isItalic, coverageText: s.isItalic ? text : "")
+        cacheLock.lock()
+        if let hit = faceCache[key] {
+            cacheLock.unlock()
+            return hit
+        }
+        cacheLock.unlock()
         var font = NSFont(name: s.font, size: size) ?? NSFont.systemFont(ofSize: size, weight: .semibold)
         let manager=NSFontManager.shared
         var syntheticBold=false, oblique=false
@@ -62,7 +112,12 @@ enum SubtitleRenderer {
             // Glyphs the italic face lacks (Chinese in Arial) fall back upright, so slant everything instead.
             if manager.traits(of:italic).contains(.italicFontMask) && covers(italic,text) { font=italic } else { oblique=true }
         }
-        return (font,syntheticBold,oblique)
+        let result = (font, syntheticBold, oblique)
+        cacheLock.lock()
+        if faceCache.count >= 256 { faceCache.removeAll(keepingCapacity: true) }
+        faceCache[key] = result
+        cacheLock.unlock()
+        return result
     }
     static func covers(_ font: NSFont, _ text: String) -> Bool {
         let characters=Array(text.filter { !$0.isWhitespace }.utf16)
@@ -154,7 +209,7 @@ enum SubtitleRenderer {
     }
 
     /// Effect layers drawn under the text (glow, extrusion, shadow, outer outline).
-    static func drawEffectBehind(_ effect: SubtitleEffect, text: NSAttributedString, in rect: CGRect, style: SubtitleStyle, fontSize: CGFloat, phase: CGFloat) {
+    static func drawEffectBehind(_ effect: SubtitleEffect, text: NSAttributedString, in rect: CGRect, style: SubtitleStyle, fontSize: CGFloat, phase: CGFloat, precomputedLines: [CGRect]? = nil) {
         let tint=style.effectTint.ns
         guard text.length > 0 else { return }
         let outline=abs(text.attribute(.strokeWidth,at:0,effectiveRange:nil) as? Double ?? 0)
@@ -185,7 +240,7 @@ enum SubtitleRenderer {
             }
         case .marker:
             tint.setFill()
-            for line in lines(text,in:rect) {
+            for line in precomputedLines ?? lines(text,in:rect) {
                 let d=fontSize*0.08, y=line.minY+line.height*0.12
                 let band=NSBezierPath()
                 band.move(to:CGPoint(x:line.minX-d,y:y))
@@ -214,7 +269,7 @@ enum SubtitleRenderer {
         }
     }
     /// Composite a gradient through the glyph alpha, leaving the outline and background intact.
-    static func drawFill(_ text: NSAttributedString, in rect: CGRect, style: SubtitleStyle, phase: CGFloat, context: CGContext) {
+    static func drawFill(_ text: NSAttributedString, in rect: CGRect, style: SubtitleStyle, phase: CGFloat, context: CGContext, precomputedLines: [CGRect]? = nil) {
         let colors: [RGBA], stops: [CGFloat]
         let tint=style.effectTint
         switch style.effect {
@@ -243,11 +298,11 @@ enum SubtitleRenderer {
         let width=isSyntheticBold(text) ? -syntheticBoldWidth : 0
         let fill=layer(text,fill:style.color.ns,stroke:style.color.ns,width:width)
         let options: NSString.DrawingOptions=[.usesLineFragmentOrigin,.usesFontLeading]
-        guard !colors.isEmpty,let space=CGColorSpace(name:CGColorSpace.sRGB),
-              let gradient=CGGradient(colorsSpace:space,colors:colors.map { $0.ns.cgColor } as CFArray,locations:stops) else {
+        guard !colors.isEmpty,
+              let gradient=CGGradient(colorsSpace:sRGBSpace,colors:colors.map { $0.ns.cgColor } as CFArray,locations:stops) else {
             fill.draw(with:rect,options:options); return
         }
-        let bands=style.effect == .gradient ? [rect] : lines(text,in:rect)
+        let bands=style.effect == .gradient ? [rect] : (precomputedLines ?? lines(text,in:rect))
         context.saveGState()
         if style.effect?.isAnimated == true { context.clip(to:rect.insetBy(dx:-rect.height*0.2,dy:-rect.height*0.2)) }
         context.beginTransparencyLayer(auxiliaryInfo:nil)
@@ -300,6 +355,56 @@ enum SubtitleRenderer {
         let x=alignment == .left ? rect.minX : (alignment == .right ? rect.maxX-width : rect.midX-width/2)
         return CGRect(x:x,y:rect.minY,width:width,height:rect.height)
     }
+    private static func cachedBackgroundRect(key: BoxKey, entry: CachedBox) -> CGRect {
+        if let cached = entry.backgroundOffsetRect { return cached }
+        let computed = backgroundRect(text: entry.attributed, rect: entry.anchor, pad: entry.pad)
+        cacheLock.lock()
+        if var existing = boxCache[key] {
+            existing.backgroundOffsetRect = computed
+            boxCache[key] = existing
+        }
+        cacheLock.unlock()
+        return computed
+    }
+    private static func cachedLines(key: BoxKey, entry: CachedBox) -> [CGRect] {
+        if let cached = entry.textLines { return cached }
+        let textRect = entry.anchor.insetBy(dx: entry.pad, dy: entry.pad*0.6)
+        let computed = lines(entry.attributed, in: textRect)
+        cacheLock.lock()
+        if var existing = boxCache[key] {
+            existing.textLines = computed
+            boxCache[key] = existing
+        }
+        cacheLock.unlock()
+        return computed
+    }
+    private static func verticalOffset(effect: SubtitleEffect?, fontSize: CGFloat, progress: CGFloat, anchor: CGRect, canvasHeight: CGFloat) -> CGFloat {
+        let raw: CGFloat
+        switch effect {
+        case .bounce: raw = -0.46*fontSize*pow(1-progress,3)*cos(progress*4 * .pi)
+        case .floatTrail: raw = fontSize*0.13*sin(progress*2 * .pi)
+        default: raw = 0
+        }
+        return min(canvasHeight-anchor.maxY,max(-anchor.minY,raw))
+    }
+    /// Conservative canvas sub-rect covering all cues, backgrounds, halos, shadows and offsets.
+    static func dirtyBounds(cues: [Cue], styles: [SubtitleStyle], at ms: Int64, size: CGSize) -> CGRect {
+        guard !cues.isEmpty, size.width > 0, size.height > 0 else { return .zero }
+        let canvas = CGRect(origin: .zero, size: size)
+        let scale = size.height / 1080
+        var union = CGRect.null
+        for (cue, style) in zip(cues, styles) {
+            let (_, entry) = cachedBox(text: cue.text, style: style, size: size)
+            let progress = phase(style.effect, cue: cue, at: ms)
+            let fontSize = style.size * scale
+            let dy = verticalOffset(effect: style.effect, fontSize: fontSize, progress: progress, anchor: entry.anchor, canvasHeight: size.height)
+            let margin = ceil(fontSize * 1.15 + style.outlineWidth * scale + 24 * scale)
+            let padded = entry.anchor.offsetBy(dx: 0, dy: dy).insetBy(dx: -margin, dy: -margin)
+            union = union.union(padded)
+        }
+        let clipped = union.intersection(canvas).integral
+        return clipped.isNull || clipped.isEmpty ? .zero : clipped
+    }
     @discardableResult static func draw(project: Project, at ms: Int64, size: CGSize, context: CGContext) -> [(UUID,CGRect)] {
         draw(cues: project.active(at: ms), project: project, at: ms, size: size, context: context)
     }
@@ -313,19 +418,16 @@ enum SubtitleRenderer {
         let cornerRadius = 6*size.height/1080
         for cue in cues {
             let style = project.style(for: cue)
-            let (text, anchor, pad) = box(cue:cue,style:style,size:size)
+            let (key, entry) = cachedBox(text: cue.text, style: style, size: size)
+            let text = entry.attributed, anchor = entry.anchor, pad = entry.pad
             let progress=phase(style.effect,cue:cue,at:ms)
             let fontSize=style.size*size.height/1080
-            let offset: CGFloat
-            switch style.effect {
-            case .bounce: offset = -0.46*fontSize*pow(1-progress,3)*cos(progress*4 * .pi)
-            case .floatTrail: offset = fontSize*0.13*sin(progress*2 * .pi)
-            default: offset = 0
-            }
-            let rect=anchor.offsetBy(dx:0,dy:min(size.height-anchor.maxY,max(-anchor.minY,offset)))
+            let dy=verticalOffset(effect:style.effect,fontSize:fontSize,progress:progress,anchor:anchor,canvasHeight:size.height)
+            let rect=anchor.offsetBy(dx:0,dy:dy)
             if style.background.a > 0 {
                 style.background.ns.setFill()
-                NSBezierPath(roundedRect:backgroundRect(text:text,rect:rect,pad:pad),xRadius:cornerRadius,yRadius:cornerRadius).fill()
+                let bg = cachedBackgroundRect(key: key, entry: entry).offsetBy(dx: 0, dy: dy)
+                NSBezierPath(roundedRect:bg,xRadius:cornerRadius,yRadius:cornerRadius).fill()
             }
             let textRect=rect.insetBy(dx:pad,dy:pad*0.6)
             hit.append((cue.id,rect))
@@ -333,10 +435,16 @@ enum SubtitleRenderer {
                 drawTypewriter(text,prefix:cue.typewriterPrefix(at:ms),in:textRect,style:style,fontSize:fontSize,context:context)
                 continue
             }
-            if let effect=style.effect { drawEffectBehind(effect,text:text,in:textRect,style:style,fontSize:fontSize,phase:progress) }
+            let needsLines: Bool
+            switch style.effect {
+            case .marker, .sheen, .karaoke, .chrome, .duotone, .rainbow: needsLines = true
+            default: needsLines = false
+            }
+            let precomputedLines: [CGRect]? = needsLines ? cachedLines(key: key, entry: entry).map { dy == 0 ? $0 : $0.offsetBy(dx: 0, dy: dy) } : nil
+            if let effect=style.effect { drawEffectBehind(effect,text:text,in:textRect,style:style,fontSize:fontSize,phase:progress,precomputedLines:precomputedLines) }
             text.draw(with:textRect,options:[.usesLineFragmentOrigin,.usesFontLeading])
             // Paint the fill last so outlines never swallow thin/small glyphs (and to thicken or colour it).
-            drawFill(text,in:textRect,style:style,phase:progress,context:context)
+            drawFill(text,in:textRect,style:style,phase:progress,context:context,precomputedLines:precomputedLines)
         }
         NSGraphicsContext.restoreGraphicsState(); context.restoreGState(); return hit
     }

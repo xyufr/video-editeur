@@ -985,3 +985,21 @@ Release 构建通过，65/65 核心检查通过；包含译文占位符一致性
 
 - `./scripts/check.sh` 161 项通过，`./scripts/build-app.sh` 与打包版 `--check-startup` 通过。检查应用名称、窗口标题和退出菜单的中英文双向映射，以及 MCP 初始化响应中的新名称。
 - 桌面副本通过签名校验，可执行文件与打包版一致。实际打开后核对应用名、主窗口「视频工坊 · Video Éditeur」、菜单「视频工坊」及「退出视频工坊」。保留原应用标识、可执行文件名、工程格式及设置目录。
+
+## 2026-12-19 · 播放结束与拖动时间轴按钮状态同步
+
+- `EditorController` 监听 `AVPlayerItemDidPlayToEndTime` 与 `player.rate` KVO，并在 `refreshPlayback()` 中通过 `updatePlayButton(playing:)` 统一同步播放/暂停按钮图标（同时兼容中英文切换与 `deinit` 观察者清理）；视频结束重新播放时先清理挂起定位并从 0 开始播放。
+- `./scripts/check.sh` 161 项通过；`--check-startup` 通过；使用临时 2 秒测试视频运行 `--smoke-services` 共 18 项通过，覆盖初始播放图标、播放中切为暂停图标、播放到末尾自动恢复播放图标、暂停时拖动/定位时间轴保持播放图标、从末尾重新播放回起点及手动暂停恢复播放图标。
+- `./scripts/build-app.sh` 生成并 ad-hoc 签名 `dist/VideoEditeur.app`。本次未自动覆盖桌面副本，也未对正在运行的应用窗口做人工 GUI 交互验证。
+
+## 2026-12-19 · 渲染、导出与播放交互性能优化
+
+- 字幕排版与字体缓存（`SubtitleRenderer`）：线程安全缓存字体解析（`face`）、文本排版盒（`box`）、贴合背景框（`backgroundRect`）、多行片段坐标（`lines`）与 sRGB 色彩空间，避免预览和导出逐帧重复字体转换与 TextKit 测量。
+- 导出合成器与字幕查询优化（`VideoComposition.swift`、`Project.swift`）：`Project.active(at:)` 在无隐藏文字轨道时跳过 `Set` 分配；`EditInstruction` 按指令区间预筛选并排序可见字幕及其样式；`EditCompositor` 仅按当前字幕的紧凑安全边界（含花字光晕/偏移边距）分配 `CGContext` 渲染并平移合成，同时按字符长度缓存打字机字幕帧，减少全屏位图分配与重复绘制。
+- 播放/拖动/属性面板热路径优化（`EditorController.swift`、`Views.swift`、`EffectPopUpButton.swift`、`ClipEditor.swift`）：`refreshPlayback()` 细化预览重绘脏标记（暂停拖动与打字机字符未变化时不无条件重绘 `PreviewOverlay`）；`TimelineView` 选中字幕变化仅局部失效对应字幕行、播放期间延后光标区域重建并复用文字绘制属性字典；`refreshInspector()` 缓存系统字体族集合并延迟到花字菜单展开时才生成 19 项预览图；`syncLibrarySelection()` 与 `refreshCutButtons()` 移除热路径数组过滤与临时分配。
+- 验证：`./scripts/check.sh` 161 项通过；`--check-startup`、`--check-subtitle-effects`（48 项，含 18 种花字/混排/打字机/伪粗体）、`--check-subtitle-alignment`（3 项）全部通过；`./scripts/build-app.sh` 构建并签名 `dist/VideoEditeur.app`；macOS 媒体环境下运行 `./scripts/smoke-media.sh` 全部通过（横/竖/旋转导出、封面替换与预览、SRT 导出及 18 项 `--smoke-services`）。本次未测 HDR/4K 导出压测，也未自动覆盖桌面副本。
+
+## 2026-12-19 · 属性面板「时间 · 秒」移至底部
+
+- 将右侧属性面板中的「时间 · 秒（开始 / 结束）」分区移至最底部（位于「位置 · %」及样式提示文案之后），保留中英文标签宽度约束与输入/撤销行为。
+- `./scripts/build-app.sh` 构建并签名 `dist/VideoEditeur.app`，`--check-startup` 通过。本次仅调整属性面板顺序，未重新执行导出测试或覆盖桌面副本。
