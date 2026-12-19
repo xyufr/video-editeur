@@ -161,7 +161,17 @@ func runSubtitleAlignmentChecks() throws {
         let expected: NSTextAlignment=alignment == .left ? .left : (alignment == .right ? .right : .center)
         let delta=alignment == .left ? background.minX-rect.minX : (alignment == .right ? background.maxX-rect.maxX : background.midX-rect.midX)
         guard paragraph?.alignment == expected,abs(delta)<0.01,background.width<rect.width else { throw SubtitleError.invalid("字幕对齐校验失败：\(alignment)") }
-        print("PASS subtitle layout and fitted background: \(alignment)")
+        let box=rect.insetBy(dx:pad,dy:pad*0.6)
+        let lines=SubtitleRenderer.lines(text,in:box)
+        guard lines.count == 2,lines[0].minY > lines[1].minY,lines[0].width < lines[1].width,
+              lines.allSatisfy({ line in
+                  switch alignment {
+                  case .left: return abs(line.minX-box.minX)<1
+                  case .right: return abs(line.maxX-box.maxX)<1
+                  case .center: return abs(line.midX-box.midX)<1
+                  }
+              }) else { throw SubtitleError.invalid("Effect misaligned: \(alignment), \(lines) in \(box)") }
+        print("PASS subtitle layout, effect lines and fitted background: \(alignment)")
     }
 }
 
@@ -176,20 +186,20 @@ func runSubtitleEffectChecks(sheet: String?) throws {
         var bold=plain; bold.bold=true; bold.italic=true; variants.append(("\(language.rawValue) bold italic",bold))
         for effect in SubtitleEffect.allCases { var s=plain; s.effect=effect; s.effectColor=tint; variants.append(("\(language.rawValue) \(effect.rawValue)",s)) }
     }
-    func render(_ style: SubtitleStyle, language: Language) -> CGContext {
+    func render(_ style: SubtitleStyle, language: Language, sample: String? = nil, start: Int64=0, elapsed: Int64=400) -> CGContext {
         let ctx=CGContext(data:nil,width:Int(size.width),height:Int(size.height),bitsPerComponent:8,bytesPerRow:0,space:CGColorSpace(name:CGColorSpace.sRGB)!,bitmapInfo:CGImageAlphaInfo.premultipliedFirst.rawValue|CGBitmapInfo.byteOrder32Little.rawValue)!
         ctx.setFillColor(CGColor(srgbRed:0.4,green:0.4,blue:0.4,alpha:1)); ctx.fill(CGRect(origin:.zero,size:size))
-        var project=Project(); project.duration=1000
-        project.cues=[Cue(language:language,start:0,end:1000,text:language == .zh ? "花字效果测试" : "Effets de texte",style:style)]
-        SubtitleRenderer.draw(project:project,at:0,size:size,context:ctx)
+        var project=Project(); project.duration=start+1000
+        project.cues=[Cue(language:language,start:start,end:start+1000,text:sample ?? (language == .zh ? "花字效果测试" : "Effets de texte"),style:style)]
+        SubtitleRenderer.draw(project:project,at:start+elapsed,size:size,context:ctx)
         return ctx
     }
     /// Magenta (effect) pixels and pixels in the text colour.
-    func stats(_ ctx: CGContext, fill: RGBA) -> (magenta: Int, glyph: Int) {
+    func stats(_ ctx: CGContext, fill: RGBA, rows: Range<Int>? = nil) -> (magenta: Int, glyph: Int) {
         let data=ctx.data!.assumingMemoryBound(to:UInt8.self), row=ctx.bytesPerRow
         var magenta=0, glyph=0
         let target=[Int(fill.r*255),Int(fill.g*255),Int(fill.b*255)]
-        for y in 0..<ctx.height { for x in 0..<ctx.width {
+        for y in rows ?? (0..<ctx.height) { for x in 0..<ctx.width {
             let p=data+y*row+x*4; let b=Int(p[0]),g=Int(p[1]),r=Int(p[2])
             if r>180 && b>180 && g<90 { magenta+=1 }
             if abs(r-target[0])<40 && abs(g-target[1])<40 && abs(b-target[2])<40 { glyph+=1 }
@@ -203,7 +213,25 @@ func runSubtitleEffectChecks(sheet: String?) throws {
         for (name,style) in variants where name.hasPrefix(language.rawValue) {
             let ctx=render(style,language:language); rendered.append(ctx.makeImage()!)
             let s=stats(ctx,fill:style.color)
-            if style.effect != nil {
+            if style.effect?.isAnimated == true {
+                let first=render(style,language:language,elapsed:0)
+                let shifted=render(style,language:language,start:731)
+                let bytes=ctx.bytesPerRow*ctx.height
+                guard memcmp(ctx.data!,first.data!,bytes) != 0, memcmp(ctx.data!,shifted.data!,bytes) == 0 else {
+                    throw SubtitleError.invalid("Effect must animate relative to cue start: \(name)")
+                }
+            }
+            if style.effect == .typewriter {
+                let full=stats(render(style,language:language,elapsed:900),fill:style.color)
+                var hidden=style; hidden.showTypewriterCursor=false
+                let noCaret=stats(render(hidden,language:language),fill:style.color)
+                guard noCaret.magenta==0,noCaret.glyph==s.glyph else {
+                    throw SubtitleError.invalid("Hiding the caret must preserve the typed text: \(name)")
+                }
+                guard s.magenta>20,full.magenta==0,s.glyph>0,full.glyph>s.glyph else {
+                    throw SubtitleError.invalid("Expected more letters and no caret after typing: \(name) \(s) -> \(full)")
+                }
+            } else if style.effect != nil {
                 guard s.magenta>200 else { throw SubtitleError.invalid("Effect colour missing: \(name) (\(s.magenta) px)") }
             } else if style.isBold {
                 guard s.glyph>plainStats.glyph*11/10 else { throw SubtitleError.invalid("Bold adds no weight: \(name) \(s.glyph) vs \(plainStats.glyph)") }
@@ -211,6 +239,57 @@ func runSubtitleEffectChecks(sheet: String?) throws {
             print("PASS subtitle style: \(name)")
         }
     }
+    // A taller fallback font on the first line must not suppress the second line's effect.
+    for effect in [SubtitleEffect.chrome,.duotone,.rainbow,.marker,.sheen] {
+        var style=SubtitleStyle.standard(.fr)
+        style.y=0.5; style.size=95; style.bold=true; style.italic=true; style.effect=effect; style.effectColor=tint
+        let image=render(style,language:.fr,sample:"光影与色彩\nSous les étoiles")
+        for half in 0...1 {
+            let rows=(half*image.height/2)..<((half+1)*image.height/2)
+            let (colored,light)=stats(image,fill:.white,rows:rows)
+            guard colored>100,effect == .rainbow || light>100 else {
+                throw SubtitleError.invalid("Incomplete \(effect) on line \(half+1): \(colored) tinted, \(light) light")
+            }
+        }
+        print("PASS mixed-script lines: \(effect)")
+    }
+    // At 40% only the first line should be tinted. At 95% both should be complete.
+    var wipe=SubtitleStyle.standard(.fr)
+    wipe.y=0.5; wipe.size=95; wipe.effect = .karaoke; wipe.effectColor=tint
+    let sample="光影与色彩\nSous les étoiles"
+    let early=render(wipe,language:.fr,sample:sample)
+    let late=render(wipe,language:.fr,sample:sample,elapsed:950)
+    let bottom=(early.height/2)..<early.height
+    guard stats(early,fill:.white,rows:0..<bottom.lowerBound).magenta>100,
+          stats(early,fill:.white,rows:bottom).magenta<20,
+          stats(late,fill:.white,rows:bottom).magenta>100 else {
+        throw SubtitleError.invalid("Color wipe should advance one line at a time")
+    }
+    print("PASS mixed-script lines: sequential color wipe")
+    // At this width four CJK characters fit per line. A prefix layout would
+    // center the first character on its own and then slide it to the left.
+    var typing=SubtitleStyle()
+    typing.effect = .typewriter; typing.effectColor=tint
+    typing.y=0.5; typing.size=90; typing.width=0.22
+    let sentence="春夏秋冬日月星辰"
+    let first=render(typing,language:.zh,sample:sentence,elapsed:0)
+    let complete=render(typing,language:.zh,sample:sentence,elapsed:950)
+    let top=0..<first.height/2
+    let lower=first.height/2..<first.height
+    let firstInk=stats(first,fill:.white,rows:top).glyph
+    guard firstInk>50,stats(first,fill:.white,rows:lower).glyph==0,
+          stats(complete,fill:.white,rows:lower).glyph>100 else {
+        throw SubtitleError.invalid("Typewriter should reveal the wrapped line last")
+    }
+    let left=first.data!.assumingMemoryBound(to:UInt8.self)
+    let right=complete.data!.assumingMemoryBound(to:UInt8.self)
+    var stable=0
+    for y in top { for x in 0..<first.width {
+        let i=y*first.bytesPerRow+x*4
+        if left[i+1]>215 && right[i+1]>215 { stable+=1 }
+    } }
+    guard stable>=firstInk*9/10 else { throw SubtitleError.invalid("Typewriter moved the first character during wrapping") }
+    print("PASS typewriter: stable centered layout across line breaks")
     // Chalkduster has no bold face: bold is painted by thickening the glyphs.
     var chalk=SubtitleStyle.standard(.fr); chalk.y=0.4; chalk.font="Chalkduster"
     var chalkBold=chalk; chalkBold.bold=true

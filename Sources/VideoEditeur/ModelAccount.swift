@@ -72,11 +72,11 @@ enum ModelAccount {
         let script="""
         #!/bin/zsh
         clear
-        echo \(quoted(L("字幕工坊 · 登录 {0}",[model.title])))
+        echo \(quoted(L("视频工坊 · 登录 {0}",[model.title])))
         echo
         \(command)
         echo
-        echo \(quoted(L("完成后回到字幕工坊即可，可以关闭此窗口。")))
+        echo \(quoted(L("完成后回到视频工坊即可，可以关闭此窗口。")))
 
         """
         let folder=supportDirectory.appendingPathComponent("login")

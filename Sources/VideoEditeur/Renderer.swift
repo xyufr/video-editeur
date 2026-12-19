@@ -29,6 +29,8 @@ enum SubtitleRenderer {
             attributes[.shadow]=shadow
         }
         if oblique { attributes[.obliqueness]=0.2 }
+        // A discretionary ligature such as "fi" must not reveal two letters at once.
+        if s.effect == .typewriter { attributes[.ligature]=0 }
         if syntheticBold {
             // No bold face: widen the outline by the extra weight; `draw` paints the thickened fill over it.
             let outline=attributes[.strokeWidth] as? Double ?? 0
@@ -80,17 +82,122 @@ enum SubtitleRenderer {
         if let shadow { copy.addAttribute(.shadow,value:shadow,range:range) }
         return copy
     }
+    private static func textStorage(_ text: NSAttributedString, width: CGFloat) -> NSTextStorage {
+        let storage=NSTextStorage(attributedString:text), layout=NSLayoutManager()
+        // Fallback fonts can round line heights differently from boundingRect. A fixed
+        // container height can discard the last visible line of mixed-script text.
+        let container=NSTextContainer(size:CGSize(width:width,height:CGFloat.greatestFiniteMagnitude))
+        container.lineFragmentPadding=0
+        layout.addTextContainer(container); storage.addLayoutManager(layout)
+        return storage
+    }
+    /// TextKit reports line fragments from the top. Convert each occupied line to video
+    /// coordinates so the effect follows alignment and wrapping, even in a wide text box.
+    static func lines(_ text: NSAttributedString, in rect: CGRect) -> [CGRect] {
+        let storage=textStorage(text,width:rect.width)
+        // The layout manager does not retain its text storage.
+        defer { withExtendedLifetime(storage) {} }
+        guard let layout=storage.layoutManagers.first,let container=layout.textContainers.first else { return [] }
+        var result: [CGRect]=[]
+        layout.enumerateLineFragments(forGlyphRange:layout.glyphRange(for:container)) { _,used,_,_,_ in
+            guard used.minY<rect.height,used.width>0,used.height>0 else { return }
+            result.append(CGRect(x:rect.minX+used.minX,y:rect.maxY-used.maxY,width:used.width,height:used.height))
+        }
+        return result
+    }
+
+    /// Lay out the complete cue, then draw only the revealed glyphs. This keeps
+    /// centered and wrapped lines still and hides even full-color emoji and shadows.
+    static func drawTypewriter(_ text: NSAttributedString, prefix: Substring, in rect: CGRect,
+                               style: SubtitleStyle, fontSize: CGFloat, context: CGContext) {
+        let storage=textStorage(text,width:rect.width)
+        defer { withExtendedLifetime(storage) {} }
+        guard let layout=storage.layoutManagers.first,let container=layout.textContainers.first else { return }
+        layout.ensureLayout(for:container)
+        let characters=NSRange(location:0,length:prefix.utf16.count)
+        let glyphs=layout.glyphRange(forCharacterRange:characters,actualCharacterRange:nil)
+        guard glyphs.length>0 else { return }
+        NSGraphicsContext.saveGraphicsState()
+        defer { NSGraphicsContext.restoreGraphicsState() }
+        context.translateBy(x:rect.minX,y:rect.maxY)
+        context.scaleBy(x:1,y:-1)
+        NSGraphicsContext.current=NSGraphicsContext(cgContext:context,flipped:true)
+        let margin=fontSize*0.2
+        context.clip(to:CGRect(origin:.zero,size:rect.size).insetBy(dx:-margin,dy:-margin))
+        layout.drawGlyphs(forGlyphRange:glyphs,at:.zero)
+        if style.enhancesReadability || isSyntheticBold(text) {
+            let width=isSyntheticBold(text) ? -syntheticBoldWidth : 0
+            storage.setAttributedString(layer(text,fill:style.color.ns,stroke:style.color.ns,width:width))
+            layout.drawGlyphs(forGlyphRange:glyphs,at:.zero)
+        }
+        if style.showsTypewriterCursor && characters.length < text.length {
+            let last=NSMaxRange(glyphs)-1
+            let line=layout.lineFragmentUsedRect(forGlyphAt:last,effectiveRange:nil)
+            let bounds=layout.boundingRect(forGlyphRange:NSRange(location:last,length:1),in:container)
+            let width=max(1,fontSize*0.08)
+            let x=min(rect.width,bounds.maxX+width*0.5)
+            context.setFillColor(style.effectTint.ns.cgColor)
+            context.fill(CGRect(x:x,y:line.midY-fontSize*0.45,width:width,height:fontSize*0.9))
+        }
+    }
+    /// Cue-relative timing makes a seek, a cover frame and a sequential export agree.
+    static func phase(_ effect: SubtitleEffect?, cue: Cue, at ms: Int64) -> CGFloat {
+        guard effect?.isAnimated == true else { return 0 }
+        let elapsed=CGFloat(max(0,ms-cue.start)), duration=CGFloat(max(1,cue.end-cue.start))
+        switch effect {
+        case .bounce: return min(1,elapsed/min(620,duration*0.8))
+        case .karaoke: return min(1,elapsed/(duration*0.95))
+        default:
+            let period=min(duration,1800)
+            return elapsed.truncatingRemainder(dividingBy:period)/period
+        }
+    }
+
     /// Effect layers drawn under the text (glow, extrusion, shadow, outer outline).
-    static func drawEffectBehind(_ effect: SubtitleEffect, text: NSAttributedString, in rect: CGRect, style: SubtitleStyle, fontSize: CGFloat) {
+    static func drawEffectBehind(_ effect: SubtitleEffect, text: NSAttributedString, in rect: CGRect, style: SubtitleStyle, fontSize: CGFloat, phase: CGFloat) {
         let tint=style.effectTint.ns
         guard text.length > 0 else { return }
         let outline=abs(text.attribute(.strokeWidth,at:0,effectiveRange:nil) as? Double ?? 0)
         let options: NSString.DrawingOptions=[.usesLineFragmentOrigin,.usesFontLeading]
         switch effect {
-        case .gradient: return
-        case .neon:
-            let glow=NSShadow(); glow.shadowColor=tint; glow.shadowOffset = .zero; glow.shadowBlurRadius=fontSize*0.3
-            let halo=layer(text,fill:tint,stroke:tint,width:-(outline+5),shadow:glow)
+        case .gradient, .chrome, .duotone, .rainbow, .sheen, .karaoke, .typewriter: return
+        case .bounce:
+            let d=fontSize*0.07
+            layer(text,fill:tint,stroke:tint,width:-(outline+9)).draw(with:rect.offsetBy(dx:d,dy:-d),options:options)
+        case .chromatic:
+            let shift=fontSize*0.075
+            let cyan=RGBA(0.03,0.87,1,style.effectTint.a).ns
+            layer(text,fill:cyan,stroke:cyan,width:-(outline+1)).draw(with:rect.offsetBy(dx:-shift,dy:shift*0.25),options:options)
+            layer(text,fill:tint,stroke:tint,width:-(outline+1)).draw(with:rect.offsetBy(dx:shift,dy:-shift*0.25),options:options)
+        case .sticker:
+            let edge=NSColor.white.withAlphaComponent(style.effectTint.a)
+            let d=fontSize*0.065
+            layer(text,fill:tint,stroke:tint,width:-(outline+20)).draw(with:rect.offsetBy(dx:d,dy:-d),options:options)
+            layer(text,fill:edge,stroke:edge,width:-(outline+14)).draw(with:rect,options:options)
+        case .echo, .floatTrail:
+            for i in [3,2,1] {
+                let d=fontSize*0.085*CGFloat(i)
+                let ink=tint.withAlphaComponent(tint.alphaComponent*[1.0,0.60,0.30][i-1])
+                let angle=phase*2*CGFloat.pi
+                let dx=effect == .floatTrail ? -d*sin(angle) : -d
+                let dy=effect == .floatTrail ? -d*(0.6+0.45*cos(angle)) : -d*0.6
+                layer(text,fill:ink,stroke:ink,width:-max(1,outline)).draw(with:rect.offsetBy(dx:dx,dy:dy),options:options)
+            }
+        case .marker:
+            tint.setFill()
+            for line in lines(text,in:rect) {
+                let d=fontSize*0.08, y=line.minY+line.height*0.12
+                let band=NSBezierPath()
+                band.move(to:CGPoint(x:line.minX-d,y:y))
+                band.line(to:CGPoint(x:line.maxX,y:y+d*0.25))
+                band.line(to:CGPoint(x:line.maxX+d,y:y+line.height*0.4))
+                band.line(to:CGPoint(x:line.minX,y:y+line.height*0.36))
+                band.close(); band.fill()
+            }
+        case .neon, .pulse:
+            let strength=effect == .pulse ? 0.18+0.82*pow(sin(.pi*phase),2) : 1
+            let glow=NSShadow(); glow.shadowColor=tint; glow.shadowOffset = .zero; glow.shadowBlurRadius=fontSize*0.3*strength
+            let halo=layer(text,fill:tint,stroke:tint,width:-(outline+5*strength),shadow:glow)
             halo.draw(with:rect,options:options); halo.draw(with:rect,options:options)
         case .extrude:
             let depth=fontSize*0.1, steps=min(12,max(3,Int(depth.rounded())))
@@ -106,19 +213,73 @@ enum SubtitleRenderer {
             layer(text,fill:tint,stroke:tint,width:-max(outline,1)).draw(with:rect.offsetBy(dx:d,dy:-d),options:options)
         }
     }
-    /// Paints the glyph fill over the outline: readability, synthetic bold and the gradient fill.
-    static func drawFill(_ text: NSAttributedString, in rect: CGRect, style: SubtitleStyle, context: CGContext) {
+    /// Composite a gradient through the glyph alpha, leaving the outline and background intact.
+    static func drawFill(_ text: NSAttributedString, in rect: CGRect, style: SubtitleStyle, phase: CGFloat, context: CGContext) {
+        let colors: [RGBA], stops: [CGFloat]
+        let tint=style.effectTint
+        switch style.effect {
+        case .gradient:
+            colors=[style.color,tint]; stops=[0,1]
+        case .sheen:
+            colors=[tint,style.color,RGBA(1,1,1,tint.a),style.color,tint]
+            stops=[0,0.42,0.5,0.58,1]
+        case .karaoke:
+            colors=[tint,style.color]; stops=[0,1]
+        case .chrome:
+            let shade=RGBA(tint.r*0.38,tint.g*0.38,tint.b*0.38,tint.a)
+            let shine=RGBA(1,1,1,tint.a)
+            colors=[shade,tint,shine,style.color,shade,tint,shine,tint]
+            stops=[0,0.23,0.38,0.47,0.49,0.64,0.79,1]
+        case .duotone:
+            colors=[style.color,style.color,tint,tint]; stops=[0,0.49,0.51,1]
+        case .rainbow:
+            colors=[tint,tint,RGBA(1,0.52,0,tint.a),RGBA(1,0.91,0.08,tint.a),RGBA(0.08,0.87,0.48,tint.a),
+                    RGBA(0,0.73,1,tint.a),RGBA(0.44,0.32,1,tint.a),tint,tint]
+            stops=[0,0.08,0.22,0.36,0.5,0.64,0.78,0.92,1]
+        default:
+            guard style.enhancesReadability || isSyntheticBold(text) else { return }
+            colors=[]; stops=[]
+        }
         let width=isSyntheticBold(text) ? -syntheticBoldWidth : 0
         let fill=layer(text,fill:style.color.ns,stroke:style.color.ns,width:width)
         let options: NSString.DrawingOptions=[.usesLineFragmentOrigin,.usesFontLeading]
-        guard style.effect == .gradient else { fill.draw(with:rect,options:options); return }
-        let colors=[style.color.ns.cgColor,style.effectTint.ns.cgColor] as CFArray
-        guard let space=CGColorSpace(name:CGColorSpace.sRGB),let gradient=CGGradient(colorsSpace:space,colors:colors,locations:[0,1]) else { fill.draw(with:rect,options:options); return }
+        guard !colors.isEmpty,let space=CGColorSpace(name:CGColorSpace.sRGB),
+              let gradient=CGGradient(colorsSpace:space,colors:colors.map { $0.ns.cgColor } as CFArray,locations:stops) else {
+            fill.draw(with:rect,options:options); return
+        }
+        let bands=style.effect == .gradient ? [rect] : lines(text,in:rect)
         context.saveGState()
+        if style.effect?.isAnimated == true { context.clip(to:rect.insetBy(dx:-rect.height*0.2,dy:-rect.height*0.2)) }
         context.beginTransparencyLayer(auxiliaryInfo:nil)
         fill.draw(with:rect,options:options)
         context.setBlendMode(.sourceIn)
-        context.drawLinearGradient(gradient,start:CGPoint(x:rect.midX,y:rect.maxY),end:CGPoint(x:rect.midX,y:rect.minY),options:[.drawsBeforeStartLocation,.drawsAfterEndLocation])
+        for (index,band) in bands.enumerated() {
+            context.saveGState()
+            if bands.count>1 { context.clip(to:CGRect(x:rect.minX,y:band.minY,width:rect.width,height:band.height)) }
+            let start: CGPoint, end: CGPoint
+            switch style.effect {
+            case .sheen:
+                let radius=min(band.width*0.38,band.height*1.6)
+                let x=band.minX-radius+(band.width+2*radius)*phase
+                start=CGPoint(x:x-radius,y:band.midY+radius*0.25)
+                end=CGPoint(x:x+radius,y:band.midY-radius*0.25)
+            case .karaoke:
+                // Finish each line before starting the next, preserving the original layout.
+                let fraction=phase*CGFloat(bands.count)-CGFloat(index)
+                let edge=max(1,band.height*0.06)
+                let x=band.minX-edge+fraction*(band.width+2*edge)
+                start=CGPoint(x:x-edge,y:band.midY)
+                end=CGPoint(x:x+edge,y:band.midY)
+            case .rainbow:
+                start=CGPoint(x:band.minX,y:band.midY)
+                end=CGPoint(x:band.maxX,y:band.midY)
+            default:
+                start=CGPoint(x:band.midX,y:band.maxY)
+                end=CGPoint(x:band.midX,y:band.minY)
+            }
+            context.drawLinearGradient(gradient,start:start,end:end,options:[.drawsBeforeStartLocation,.drawsAfterEndLocation])
+            context.restoreGState()
+        }
         context.endTransparencyLayer()
         context.restoreGState()
     }
@@ -140,9 +301,9 @@ enum SubtitleRenderer {
         return CGRect(x:x,y:rect.minY,width:width,height:rect.height)
     }
     @discardableResult static func draw(project: Project, at ms: Int64, size: CGSize, context: CGContext) -> [(UUID,CGRect)] {
-        draw(cues: project.active(at: ms), project: project, size: size, context: context)
+        draw(cues: project.active(at: ms), project: project, at: ms, size: size, context: context)
     }
-    @discardableResult static func draw(cues: [Cue], project: Project, size: CGSize, context: CGContext) -> [(UUID,CGRect)] {
+    @discardableResult static func draw(cues: [Cue], project: Project, at ms: Int64, size: CGSize, context: CGContext) -> [(UUID,CGRect)] {
         guard !cues.isEmpty else { return [] }
         var hit: [(UUID,CGRect)] = []
         hit.reserveCapacity(cues.count)
@@ -152,19 +313,30 @@ enum SubtitleRenderer {
         let cornerRadius = 6*size.height/1080
         for cue in cues {
             let style = project.style(for: cue)
-            let (text, rect, pad) = box(cue:cue,style:style,size:size)
+            let (text, anchor, pad) = box(cue:cue,style:style,size:size)
+            let progress=phase(style.effect,cue:cue,at:ms)
+            let fontSize=style.size*size.height/1080
+            let offset: CGFloat
+            switch style.effect {
+            case .bounce: offset = -0.46*fontSize*pow(1-progress,3)*cos(progress*4 * .pi)
+            case .floatTrail: offset = fontSize*0.13*sin(progress*2 * .pi)
+            default: offset = 0
+            }
+            let rect=anchor.offsetBy(dx:0,dy:min(size.height-anchor.maxY,max(-anchor.minY,offset)))
             if style.background.a > 0 {
                 style.background.ns.setFill()
                 NSBezierPath(roundedRect:backgroundRect(text:text,rect:rect,pad:pad),xRadius:cornerRadius,yRadius:cornerRadius).fill()
             }
             let textRect=rect.insetBy(dx:pad,dy:pad*0.6)
-            if let effect=style.effect { drawEffectBehind(effect,text:text,in:textRect,style:style,fontSize:style.size*size.height/1080) }
+            hit.append((cue.id,rect))
+            if style.effect == .typewriter {
+                drawTypewriter(text,prefix:cue.typewriterPrefix(at:ms),in:textRect,style:style,fontSize:fontSize,context:context)
+                continue
+            }
+            if let effect=style.effect { drawEffectBehind(effect,text:text,in:textRect,style:style,fontSize:fontSize,phase:progress) }
             text.draw(with:textRect,options:[.usesLineFragmentOrigin,.usesFontLeading])
             // Paint the fill last so outlines never swallow thin/small glyphs (and to thicken or colour it).
-            if style.enhancesReadability || style.effect == .gradient || isSyntheticBold(text) {
-                drawFill(text,in:textRect,style:style,context:context)
-            }
-            hit.append((cue.id,rect))
+            drawFill(text,in:textRect,style:style,phase:progress,context:context)
         }
         NSGraphicsContext.restoreGraphicsState(); context.restoreGState(); return hit
     }

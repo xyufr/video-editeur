@@ -10,11 +10,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         Theme.apply()
         window=NSWindow(contentRect:NSRect(x:0,y:0,width:1440,height:900),styleMask:[.titled,.closable,.miniaturizable,.resizable],backing:.buffered,defer:false)
         window.delegate=self
-        window.title=L("字幕工坊 · Video Éditeur"); window.minSize=NSSize(width:EditorController.minimumWindowWidth,height:760); window.contentViewController=editor; window.backgroundColor=Theme.palette.window; window.center(); window.makeKeyAndOrderFront(nil)
+        window.title=L("视频工坊 · Video Éditeur"); window.minSize=NSSize(width:EditorController.minimumWindowWidth,height:760); window.contentViewController=editor; window.backgroundColor=Theme.palette.window; window.center(); window.makeKeyAndOrderFront(nil)
         let main=NSMenu()
         func menu(_ title: String) -> NSMenu { let item=NSMenuItem(); item.title=title; let submenu=NSMenu(title:title); item.submenu=submenu; main.addItem(item); return submenu }
         func item(_ menu: NSMenu,_ title: String,_ action: Selector,_ key: String,_ target: AnyObject?,shift: Bool=false) { let i=NSMenuItem(title:title,action:action,keyEquivalent:key); i.target=target; if shift { i.keyEquivalentModifierMask=[.command,.shift] }; menu.addItem(i) }
-        let app=menu(L("字幕工坊")); item(app,L("设置…"),#selector(EditorController.showSettings),",",editor); item(app,L("AI 账户…"),#selector(EditorController.showAccounts),"",editor); app.addItem(.separator()); item(app,L("退出字幕工坊"),#selector(NSApplication.terminate(_:)),"q",NSApp)
+        let app=menu(L("视频工坊")); item(app,L("设置…"),#selector(EditorController.showSettings),",",editor); item(app,L("AI 账户…"),#selector(EditorController.showAccounts),"",editor); app.addItem(.separator()); item(app,L("退出视频工坊"),#selector(NSApplication.terminate(_:)),"q",NSApp)
         let languageItem=NSMenuItem(title:L("界面语言"),action:nil,keyEquivalent:"")
         let languageMenu=NSMenu(title:L("界面语言")); languageItem.submenu=languageMenu; app.addItem(languageItem)
         for (title,code) in [("中文","zh"),("English","en")] {
@@ -145,10 +145,15 @@ if CommandLine.arguments.count == 2,CommandLine.arguments[1] == "--mcp" {
     RunLoop.current.run(until:Date().addingTimeInterval(0.2))
     guard editor.project == Project(), editor.projectURL == nil,
           editor.retryDirectory == nil, editor.player.currentItem == nil,
+          editor.openProjectButton.isEnabled, !editor.saveButton.isEnabled,
           editor.timeline.subtitleRowCount == 0, editor.selected == nil else {
         fputs("Startup did not create an empty project\n",stderr); exit(1)
     }
-    print("STARTUP_OK blank project, no media, no retry, hidden subtitle rows")
+    editor.project.videoPath="/tmp/example.mov"; editor.refresh()
+    guard editor.saveButton.isEnabled else { fputs("Save disabled with project content\n",stderr); exit(1) }
+    editor.project=Project(); editor.refresh()
+    guard !editor.saveButton.isEnabled else { fputs("Save enabled after clearing project\n",stderr); exit(1) }
+    print("STARTUP_OK blank project, no media, no retry, hidden subtitle rows, Open and Save states")
     exit(0)
 } else if CommandLine.arguments.count >= 3,CommandLine.arguments[1] == "--check-music" {
     do { try runMusicChecks(directory:URL(fileURLWithPath:CommandLine.arguments[2])); exit(0) } catch { print(error); exit(1) }

@@ -9,17 +9,19 @@ func runAIToolChecks(video: URL?,music: URL?,footage: URL?=nil) throws {
     let directory=FileManager.default.temporaryDirectory.appendingPathComponent("ve-ai-\(UUID().uuidString.prefix(8))")
     try FileManager.default.createDirectory(at:directory,withIntermediateDirectories:true)
     defer { try? FileManager.default.removeItem(at:directory) }
-    // Header at the minimum window width: AI sits right of Generate Subtitles, nothing overlaps, titles fit.
+    // Hover tips track the active command without shifting neighboring icons.
     do {
         let probe=EditorController(); probe.view.frame=NSRect(x:0,y:0,width:EditorController.minimumWindowWidth,height:760); probe.view.layoutSubtreeIfNeeded(); probe.layoutEditor()
-        func frames() -> [CGRect] { [probe.header.subviews.first { $0.identifier?.rawValue == "newProject" }!,probe.importButton!,probe.generateButton!,probe.aiButton!,probe.header.subviews.first { $0.identifier?.rawValue == "save" }!].map(\.frame) }
-        for title in [L("生成字幕"),L("继续字幕生成")] {
+        let buttons=probe.header.subviews.compactMap { $0 as? ActionButton }
+        let frames=buttons.map(\.frame)
+        guard buttons.allSatisfy({ $0.image != nil && $0.imagePosition == .imageOnly && $0.toolTip?.isEmpty == false }),
+              zip(frames,frames.dropFirst()).allSatisfy({ $0.maxX <= $1.minX }) else { throw fail("Missing header icon, tip or spacing") }
+        for title in [L("继续字幕生成"),L("生成字幕")] {
             probe.generateButton.title=title; probe.layoutEditor()
-            let f=frames()
-            guard zip(f,f.dropFirst()).allSatisfy({ $0.maxX <= $1.minX }),probe.generateButton.frame.width+0.5 >= probe.generateButton.fittingSize.width,
-                  probe.aiButton.frame.minX>probe.generateButton.frame.maxX else { throw fail("Header overlap with \(title): \(f)") }
+            guard probe.generateButton.toolTip == title,probe.generateButton.accessibilityLabel() == title,
+                  buttons.map(\.frame) == frames else { throw fail("Stale tooltip or shifted icons for \(title)") }
         }
-        print("PASS header buttons at \(EditorController.minimumWindowWidth) pt: \(probe.generateButton.frame.width) / AI \(probe.aiButton.frame.width), no overlap")
+        print("PASS header icons and dynamic hover tips at \(EditorController.minimumWindowWidth) pt")
     }
     // Sign-in status through fake CLIs; sign-in errors are recognised for both tools.
     let fakeClaude=directory.appendingPathComponent("claude"),fakeCodex=directory.appendingPathComponent("codex")

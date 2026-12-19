@@ -23,19 +23,19 @@ enum Theme {
     static let changed=Notification.Name("VideoEditeurThemeChanged")
 
     enum Key: CaseIterable { case window, panel, timeline, timelineHeader, grid, text, muted, accent, input }
-    /// (light, dark). The dark column keeps the original macOS look.
+    /// (light, dark). Keep the editing canvas quieter than the surrounding controls.
     static let base: [Key:(UInt32,UInt32)]=[
-        .window:(0xE6E8EB,0x0E1014), .panel:(0xFFFFFF,0x1D2024), .timeline:(0xFAFBFC,0x14171B),
-        .timelineHeader:(0xF1F3F5,0x1A1C20), .grid:(0xDDE1E6,0x3B3B3B), .text:(0x1D2025,0xFFFFFF),
-        .muted:(0x5F6670,0x8C969F), .accent:(0x0E857A,0x1AD4CC), .input:(0xFFFFFF,0x171717),
+        .window:(0xE9EDF2,0x101217), .panel:(0xFFFFFF,0x1B1F27), .timeline:(0xF7F9FC,0x14171E),
+        .timelineHeader:(0xEFF3F7,0x1B1F27), .grid:(0xDFE5ED,0x2A303A), .text:(0x18202B,0xF2F5FB),
+        .muted:(0x5E6878,0xA4ADBC), .accent:(0x006F69,0x53E3CE), .input:(0xF6F8FB,0x13161D),
     ]
     /// How strongly each surface takes the tint: the window background (toolbar and gaps) carries
     /// the colour, editing surfaces stay calm.
     static let tintWeight: [Key:CGFloat]=[.window:2.6, .panel:0.7, .timeline:0.5, .timelineHeader:0.9, .grid:1.0, .input:0.35]
 
     static let all: [ColorTheme]=[
-        ColorTheme(id:"light",title:"浅色",dark:false),
-        ColorTheme(id:"dark",title:"深色",dark:true),
+        ColorTheme(id:"light",title:"浅色",dark:false,accentFill:0x00746D),
+        ColorTheme(id:"dark",title:"深色",dark:true,accentFill:0x08776F),
         ColorTheme(id:"sunnyDay",title:"晴日",dark:false,tint:0xF2C230,strength:0.16,accent:0x8A6410,accentFill:0x9A7012),
         ColorTheme(id:"mangoParadise",title:"芒果",dark:false,tint:0xFF9A3C,strength:0.13,accent:0xB8560A,accentFill:0xD0661A),
         ColorTheme(id:"icyMint",title:"冰薄荷",dark:false,tint:0x4FCFB0,strength:0.12,accent:0x0F8A72,accentFill:0x16A085),

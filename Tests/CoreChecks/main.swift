@@ -261,6 +261,41 @@ check("Bold/italic/effect stay out of the JSON when unset and round-trip when se
     var unset=SubtitleStyle(); unset.effect = .neon
     return loaded == style && loaded.isBold && loaded.isItalic && loaded.effectTint == RGBA(0.1,0.2,0.3) && unset.effectTint == SubtitleEffect.neon.defaultColor
 }
+check("Track effects preserve defaults and custom tints across project round trips") {
+    var p=Project(); p.duration=2000
+    p.cues=[Cue(language:.fr,start:0,end:800,text:"Matin"),Cue(language:.fr,start:900,end:1800,text:"Soir")]
+    for effect in SubtitleEffect.allCases {
+        var style=SubtitleStyle.standard(.fr); style.effect=effect
+        for color in [nil,RGBA(0.4,0.25,0.9,0.8)] {
+            style.effectColor=color; p.applyStyle(style,for:p.cues[0]); try p.validate()
+            let restored=try JSONDecoder().decode(Project.self,from:JSONEncoder().encode(p))
+            let other=restored.style(for:restored.cues[1])
+            guard other.effect == effect,other.effectTint == (color ?? effect.defaultColor),
+                  other.effectColor == color,restored.chineseStyle.effect == nil else { return false }
+        }
+    }
+    return true
+}
+check("Typewriter respects graphemes, whitespace, cue timing and backward seeks") {
+    let cue=Cue(language:.zh,start:700,end:1700,text:"你 e\u{301}\n👩🏽‍💻好！")
+    let times:[Int64]=[699,700,899,900,1100,1300,1500,1699,700]
+    let expected=["","你","你","你 é","你 é\n👩🏽‍💻","你 é\n👩🏽‍💻好",cue.text,cue.text,"你"]
+    let single=Cue(language:.fr,start:0,end:1,text:"🇫🇷")
+    return times.map { String(cue.typewriterPrefix(at:$0)) } == expected && single.typewriterPrefix(at:0) == "🇫🇷"
+}
+check("Typewriter caret defaults to visible and persists per track") {
+    let legacy=try JSONDecoder().decode(SubtitleStyle.self,from:JSONEncoder().encode(SubtitleStyle()))
+    guard legacy.showsTypewriterCursor,legacy.showTypewriterCursor == nil else { return false }
+    var p=Project(); p.duration=2000
+    let cue=Cue(language:.zh,start:0,end:1500,text:"你好")
+    p.cues=[cue]
+    var style=legacy
+    style.effect = .typewriter; style.showTypewriterCursor=false
+    p.applyStyle(style,for:cue)
+    let restored=try JSONDecoder().decode(Project.self,from:JSONEncoder().encode(p))
+    let loaded=restored.style(for:restored.cues[0])
+    return !loaded.showsTypewriterCursor && restored.frenchStyle.showsTypewriterCursor
+}
 check("Out-of-range effect colour is rejected") {
     var q=Project(); q.duration=1000; q.cues=[Cue(language:.fr,start:0,end:1000,text:"Bonjour")]
     try q.validate()

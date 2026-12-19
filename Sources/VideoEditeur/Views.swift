@@ -12,13 +12,73 @@ func label(_ text: String, size: CGFloat = 12, color: NSColor = .labelColor, bol
 }
 final class ActionButton: NSButton {
     var actionBlock: (()->Void)?
+    enum Appearance { case plain, toggle, secondary, prominent }
+    private var appearanceStyle: Appearance?
+    private var hoverArea: NSTrackingArea?
+    private var hovered=false { didSet { needsDisplay=true } }
+
+    /// Workspace tools have fixed icon slots. Keep the localized title for VoiceOver
+    /// and the native hover tip, unless the caller supplied more detailed help.
+    func style(_ style: Appearance, iconSize: CGFloat = 14) {
+        appearanceStyle=style
+        isBordered=false
+        imagePosition = .imageOnly
+        symbolConfiguration = .init(pointSize:iconSize,weight:.medium)
+        if !title.isEmpty {
+            if toolTip == nil { toolTip=title }
+            setAccessibilityLabel(title)
+        }
+        updateTint()
+        needsDisplay=true
+    }
+    override var isEnabled: Bool { didSet { if isEnabled != oldValue { updateTint() } } }
+    private func updateTint() {
+        guard appearanceStyle == .prominent else { return }
+        contentTintColor = isEnabled ? Theme.color { _ in Theme.current.dark ? Theme.rgb(0x102029) : .white } : nil
+    }
+    override func updateTrackingAreas() {
+        super.updateTrackingAreas()
+        guard appearanceStyle != nil else { return }
+        if let hoverArea { removeTrackingArea(hoverArea) }
+        let area=NSTrackingArea(rect:.zero,options:[.inVisibleRect,.activeInKeyWindow,.mouseEnteredAndExited],owner:self)
+        addTrackingArea(area); hoverArea=area
+    }
+    override func mouseEntered(with event: NSEvent) { hovered=true }
+    override func mouseExited(with event: NSEvent) { hovered=false }
+    override func draw(_ dirtyRect: NSRect) {
+        if let style=appearanceStyle {
+            let p=Theme.palette
+            let shape=NSBezierPath(roundedRect:bounds.insetBy(dx:0.5,dy:0.5),xRadius:7,yRadius:7)
+            // Momentary actions such as the panel pin can retain .on after a click.
+            let active=isEnabled && (style == .prominent || (style == .toggle && state == .on))
+            if active {
+                p.accent.setFill(); shape.fill()
+            } else if style == .secondary || style == .prominent {
+                p.text.withAlphaComponent(isEnabled ? 0.075 : 0.035).setFill(); shape.fill()
+                p.text.withAlphaComponent(0.08).setStroke(); shape.stroke()
+            }
+            if isEnabled && (isHighlighted || hovered) {
+                (active ? NSColor.black : p.text).withAlphaComponent(isHighlighted ? 0.17 : 0.08).setFill()
+                shape.fill()
+            }
+        }
+        super.draw(dirtyRect)
+    }
     convenience init(_ title: String, symbol: String? = nil, action: @escaping ()->Void) {
         self.init(frame:.zero); self.title=title; if InterfaceLanguage.current == .en { font = .systemFont(ofSize:11) }; bezelStyle = .rounded; target=self; self.action=#selector(invoke); actionBlock=action
         if let symbol { image=NSImage(systemSymbolName:symbol,accessibilityDescription:title); imagePosition = .imageLeading }
     }
     @objc func invoke() { actionBlock?() }
-    /// Header buttons size to their title, so a new title lays the window out again.
-    override var title: String { didSet { if title != oldValue { var view=superview; while let v=view { v.needsLayout=true; view=v.superview } } } }
+    override var title: String {
+        didSet {
+            guard appearanceStyle != nil else { return }
+            // NSButton can restore imageLeading when a nonempty title is assigned.
+            imagePosition = .imageOnly
+            guard title != oldValue else { return }
+            if toolTip == oldValue { toolTip=title }
+            setAccessibilityLabel(title)
+        }
+    }
 }
 final class ActionPopUp: NSPopUpButton {
     var actionBlock: (()->Void)?
@@ -727,11 +787,13 @@ final class TimelineView: NSView {
         }
         let paragraph=NSMutableParagraphStyle(); paragraph.lineBreakMode = .byTruncatingTail
         let mono10=NSFont.monospacedSystemFont(ofSize:10,weight:.medium)
-        let mono11=NSFont.monospacedSystemFont(ofSize:11,weight:.medium)
+        let captionFont=NSFont.systemFont(ofSize:11,weight:.medium)
         let headerFont=NSFont.systemFont(ofSize:11,weight:.semibold)
         func text(_ s: String, _ rect: CGRect, _ color: NSColor = muted, _ size: CGFloat=10) {
-            (s as NSString).draw(in:rect,withAttributes:[.font:size == 11 ? mono11 : mono10,.foregroundColor:color,.paragraphStyle:paragraph])
+            (s as NSString).draw(in:rect,withAttributes:[.font:size == 11 ? captionFont : mono10,.foregroundColor:color,.paragraphStyle:paragraph])
         }
+        let cueColors: [Language:NSColor]=[.fr:Theme.rgb(0x6153AB),.zh:Theme.rgb(0xA45237),.en:Theme.rgb(0x3764A7)]
+        let textTrackColor=Theme.rgb(0x107575)
         if dirtyRect.minX < leading {
             Theme.palette.timelineHeader.setFill(); CGRect(x:0,y:0,width:leading-2,height:bounds.height).fill()
             themeText.withAlphaComponent(0.06).setFill(); CGRect(x:leading-2,y:0,width:1,height:bounds.height).fill()
@@ -750,7 +812,7 @@ final class TimelineView: NSView {
             let videoColor=NSColor(srgbRed:0.20,green:0.77,blue:0.79,alpha:1)
             if subCount > 0 {
                 for (i,language) in subLanguages.enumerated() {
-                    header(language.rawValue.uppercased()+" · "+language.title,row:subtitleRowY(i),height:40,color:language == .fr ? NSColor(srgbRed:0.48,green:0.43,blue:0.85,alpha:1) : NSColor(srgbRed:0.87,green:0.50,blue:0.34,alpha:1),buttons:true,dimmed:!project.visible(language))
+                    header(language.rawValue.uppercased()+" · "+language.title,row:subtitleRowY(i),height:40,color:Theme.mix(cueColors[language] ?? textTrackColor,Theme.palette.text,0.28),buttons:true,dimmed:!project.visible(language))
                 }
             }
             for (i,track) in tracks.enumerated() { header(track.name,row:subtitleRowY(subCount+i),height:40,color:.systemTeal,buttons:true,dimmed:track.isHidden) }
@@ -761,7 +823,9 @@ final class TimelineView: NSView {
             for i in musicList.indices { header(L("音乐")+" \(i+1)",row:mainVideoY+videoHeight+11+CGFloat(i)*44,height:32,color:.systemGreen,buttons:false) }
         }
         let step: Int = pointsPerSecond > 45 ? 1 : (pointsPerSecond > 15 ? 5 : 10)
-        let first=max(0,Int((dirtyRect.minX-leading)/pointsPerSecond)/step*step), last=min(Int(project.timelineExtent/1000)+1,Int((dirtyRect.maxX-leading)/pointsPerSecond)+1)
+        // Continue the ruler through the unused canvas without extending project duration.
+        let first=max(0,Int((dirtyRect.minX-leading-55)/pointsPerSecond)/step*step)
+        let last=Int((dirtyRect.maxX-leading)/pointsPerSecond)+1
         if first <= last {
             let tickColor=Theme.palette.grid
             var tickRects: [CGRect]=[]
@@ -772,25 +836,26 @@ final class TimelineView: NSView {
             }
             tickColor.setFill()
             if let cg=NSGraphicsContext.current?.cgContext { cg.fill(tickRects) }
-            if dirtyRect.minY < 26 {
+            if dirtyRect.minY < 34 {
+                let spacing=CGFloat(step)*pointsPerSecond/5
                 for sec in stride(from:first,through:last,by:step) {
                     let px=x(Int64(sec)*1000)
                     text(String(format:"%02d:%02d",sec/60,sec%60),CGRect(x:px+4,y:8,width:55,height:16))
+                    muted.withAlphaComponent(0.45).setFill()
+                    for i in 1...4 {
+                        CGRect(x:round(px+CGFloat(i)*spacing),y:28,width:1,height:4).fill()
+                    }
                 }
             }
         }
         // Hidden rows stay on the timeline, dimmed, like hidden video tracks.
-        let frColor=NSColor(srgbRed:0.35,green:0.31,blue:0.61,alpha:1)
-        let frDimColor=NSColor(srgbRed:0.35,green:0.31,blue:0.61,alpha:0.35)
-        let otherColor=NSColor(srgbRed:0.65,green:0.36,blue:0.24,alpha:1)
-        let otherDimColor=NSColor(srgbRed:0.65,green:0.36,blue:0.24,alpha:0.35)
-        let tealDimColor=NSColor.systemTeal.withAlphaComponent(0.35)
         let dimWhite=NSColor.white.withAlphaComponent(0.5)
         for cue in project.cues where cue.trackID != nil || subCount > 0 {
             let r=cueRect(cue)
             guard r.intersects(dirtyRect) else { continue }
             let visible=cueVisible(cue)
-            (cue.trackID != nil ? (visible ? NSColor.systemTeal : tealDimColor) : cue.language == .fr ? (visible ? frColor : frDimColor) : (visible ? otherColor : otherDimColor)).setFill()
+            let fill=cue.trackID == nil ? cueColors[cue.language] ?? textTrackColor : textTrackColor
+            fill.withAlphaComponent(visible ? 1 : 0.35).setFill()
             NSBezierPath(roundedRect:r,xRadius:5,yRadius:5).fill()
             text(cue.text,r.insetBy(dx:7,dy:8),visible ? .white : dimWhite,11)
         }
@@ -853,10 +918,13 @@ final class TimelineView: NSView {
             }
             NSGraphicsContext.restoreGraphicsState()
         }
-        let dropRect=CGRect(x:leading,y:bottomNewLayerY,width:max(10,bounds.width-leading),height:48)
+        let dropRect=CGRect(x:leading+8,y:bottomNewLayerY,width:max(10,bounds.width-leading-16),height:44)
         if dropRect.intersects(dirtyRect) {
-            NSColor.systemTeal.withAlphaComponent(layerDropTime == nil ? 0.07 : 0.25).setFill(); dropRect.fill()
-            text(L("拖动视频到此处新建视频轨道"),dropRect.insetBy(dx:12,dy:14),accent)
+            let path=NSBezierPath(roundedRect:dropRect,xRadius:7,yRadius:7)
+            accent.withAlphaComponent(layerDropTime == nil ? 0.055 : 0.18).setFill(); path.fill()
+            accent.withAlphaComponent(0.32).setStroke(); path.setLineDash([5,4],count:2,phase:0); path.stroke()
+            let hint=project.clips.isEmpty ? L("拖入视频或音乐") : L("拖动视频到此处新建视频轨道")
+            text(hint,dropRect.insetBy(dx:12,dy:14),accent,11)
         }
         if let time=layerDropTime {
             let row=dropTrackID.flatMap{ id in project.layers.first{$0.trackIdentifier == id} }.map{rowYForClip($0.id)} ?? bottomNewLayerY

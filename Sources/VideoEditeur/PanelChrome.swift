@@ -80,6 +80,8 @@ extension EditorController {
 
 extension EditorController: NSMenuItemValidation {
     func validateMenuItem(_ item: NSMenuItem) -> Bool {
+        if item.action == #selector(chooseProject) { return !busy }
+        if item.action == #selector(saveProject) { return canSaveProject }
         if item.action == #selector(toggleMediaPanel) { item.state=isPanelShown(0) ? .on : .off }
         if item.action == #selector(toggleInspectorPanel) { item.state=isPanelShown(2) ? .on : .off }
         if item.action == #selector(toggleTimelinePanel) { item.state=panelToggles.isSelected(forSegment:1) ? .on : .off }
@@ -87,20 +89,81 @@ extension EditorController: NSMenuItemValidation {
     }
 }
 
-/// Preview placeholder while nothing is on the timeline: a calm themed surface with a dashed drop outline,
-/// instead of the player's black.
+/// Non-interactive so Finder drops and blank clicks reach the panel underneath.
+final class PanelPlaceholder: NSView {
+    private let icon=NSImageView()
+    private let titleField=label("",size:13,color:themeText,bold:true)
+    private let hint=label("",size:12,color:muted)
+    init(symbol: String, title: String, detail: String) {
+        super.init(frame:.zero)
+        icon.image=NSImage(systemSymbolName:symbol,accessibilityDescription:nil)
+        icon.symbolConfiguration = .init(pointSize:25,weight:.regular)
+        icon.contentTintColor=muted
+        titleField.stringValue=title; hint.stringValue=detail
+        for field in [titleField,hint] { field.alignment = .center }
+        for item in [icon,titleField,hint] { addSubview(item) }
+    }
+    required init?(coder:NSCoder) { fatalError() }
+    override func hitTest(_ point:NSPoint) -> NSView? { nil }
+    override func layout() {
+        super.layout()
+        icon.frame=NSRect(x:0,y:bounds.midY+9,width:bounds.width,height:36)
+        titleField.frame=NSRect(x:0,y:bounds.midY-21,width:bounds.width,height:20)
+        hint.frame=NSRect(x:0,y:bounds.midY-43,width:bounds.width,height:18)
+    }
+}
+
+/// A stack of captioned video frames drawn only in the empty player.
 final class EmptyPreviewView: NSView {
-    override func hitTest(_ point: NSPoint) -> NSView? { nil }
+    let choose=ActionButton(L("导入视频"),symbol:"plus",action:{})
+    private let title=label(L("让每一句话，都被看见"),size:23,color:themeText,bold:true)
+    private let hint=label(L("拖入视频，或从本机选择文件"),size:13,color:muted)
+    private var compact: Bool { bounds.height < 270 }
+    override init(frame:NSRect) {
+        super.init(frame:frame)
+        choose.style(.prominent,iconSize:18)
+        title.alignment = .center; hint.alignment = .center
+        for item in [title,hint,choose] { addSubview(item) }
+    }
+    required init?(coder:NSCoder) { fatalError() }
+    override func layout() {
+        super.layout()
+        let y=round(bounds.midY)+(compact ? 30 : -30)
+        title.frame=NSRect(x:6,y:y-14,width:bounds.width-12,height:32)
+        hint.frame=NSRect(x:6,y:y-41,width:bounds.width-12,height:21)
+        choose.frame=NSRect(x:round(bounds.midX)-24,y:y-98,width:48,height:38)
+    }
     override func draw(_ dirtyRect: NSRect) {
         let p=Theme.palette
-        Theme.mix(p.window,p.panel,0.45).setFill(); NSBezierPath(roundedRect:bounds,xRadius:6,yRadius:6).fill()
-        let outline=NSBezierPath(roundedRect:bounds.insetBy(dx:14,dy:14),xRadius:10,yRadius:10)
-        outline.lineWidth=1.5; outline.setLineDash([6,4],count:2,phase:0)
-        p.text.withAlphaComponent(0.25).setStroke(); outline.stroke()
-        let config=NSImage.SymbolConfiguration(pointSize:40,weight:.light)
-        if let icon=NSImage(systemSymbolName:"video",accessibilityDescription:nil)?.withSymbolConfiguration(config) {
-            let tinted=NSImage(size:icon.size,flipped:false) { r in icon.draw(in:r); p.accent.set(); r.fill(using:.sourceAtop); return true }
-            tinted.draw(in:NSRect(x:bounds.midX-icon.size.width/2,y:bounds.midY+52,width:icon.size.width,height:icon.size.height))
+        let surface=NSBezierPath(roundedRect:bounds,xRadius:8,yRadius:8)
+        surface.addClip()
+        let base=Theme.mix(p.window,p.panel,0.34)
+        base.setFill(); surface.fill()
+        let center=CGPoint(x:bounds.midX,y:bounds.midY+51)
+        NSGradient(starting:Theme.mix(base,p.accent,0.10),ending:base)?.draw(
+            fromCenter:center,radius:0,toCenter:center,radius:max(150,min(360,bounds.width*0.55)),options:[])
+        let outline=NSBezierPath(roundedRect:bounds.insetBy(dx:12,dy:12),xRadius:9,yRadius:9)
+        outline.setLineDash([5,5],count:2,phase:0)
+        p.muted.withAlphaComponent(0.35).setStroke(); outline.stroke()
+        guard !compact,let context=NSGraphicsContext.current?.cgContext else { return }
+        context.translateBy(x:center.x,y:center.y)
+        for side in [-1,1] {
+            context.saveGState()
+            context.translateBy(x:CGFloat(side)*30,y:7)
+            context.rotate(by:CGFloat(side)*0.20)
+            let frame=NSBezierPath(roundedRect:CGRect(x:-46,y:-31,width:92,height:62),xRadius:10,yRadius:10)
+            Theme.mix(base,p.accent,side == -1 ? 0.20 : 0.35).setFill(); frame.fill()
+            p.accent.withAlphaComponent(0.55).setStroke(); frame.stroke()
+            context.restoreGState()
+        }
+        let front=NSBezierPath(roundedRect:CGRect(x:-51,y:-38,width:102,height:70),xRadius:11,yRadius:11)
+        NSGradient(starting:Theme.mix(p.accent,.white,0.26),ending:p.accent)?.draw(in:front,angle:-65)
+        base.setFill()
+        let play=NSBezierPath()
+        play.move(to:CGPoint(x:-7,y:-10)); play.line(to:CGPoint(x:-7,y:14)); play.line(to:CGPoint(x:12,y:2)); play.close()
+        play.fill()
+        for x: CGFloat in [-30, -5] {
+            NSBezierPath(roundedRect:CGRect(x:x,y:-26,width:x < -5 ? 21 : 35,height:4),xRadius:2,yRadius:2).fill()
         }
     }
 }

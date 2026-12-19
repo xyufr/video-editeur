@@ -1,8 +1,8 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0"><dict>
-<key>CFBundleName</key><string>字幕工坊</string>
-<key>CFBundleDisplayName</key><string>字幕工坊</string>
+<key>CFBundleName</key><string>视频工坊</string>
+<key>CFBundleDisplayName</key><string>视频工坊</string>
 <key>CFBundleIdentifier</key><string>local.videoediteur.studio</string>
 <key>CFBundleExecutable</key><string>VideoEditeur</string>
 <key>CFBundleIconFile</key><string>AppIcon</string>

@@ -18,6 +18,16 @@ public enum SubtitleAlignment: String, Codable, CaseIterable { case left, center
 /// Decorative text effects (花字), drawn behind or over the subtitle text with `SubtitleStyle.effectTint`.
 public enum SubtitleEffect: String, Codable, CaseIterable {
     case gradient, neon, extrude, doubleOutline, hardShadow
+    case chrome, duotone, rainbow, chromatic, sticker, echo, marker
+    case sheen, pulse, bounce, karaoke, floatTrail, typewriter
+
+    public var isAnimated: Bool {
+        switch self {
+        case .sheen, .pulse, .bounce, .karaoke, .floatTrail, .typewriter: return true
+        default: return false
+        }
+    }
+
     public var title: String {
         switch self {
         case .gradient: return L("渐变")
@@ -25,6 +35,19 @@ public enum SubtitleEffect: String, Codable, CaseIterable {
         case .extrude: return L("立体")
         case .doubleOutline: return L("双层描边")
         case .hardShadow: return L("硬投影")
+        case .chrome: return L("金属高光")
+        case .duotone: return L("双色切分")
+        case .rainbow: return L("彩虹")
+        case .chromatic: return L("复古错色")
+        case .sticker: return L("漫画贴纸")
+        case .echo: return L("残影拖尾")
+        case .marker: return L("荧光笔")
+        case .sheen: return L("流光扫过")
+        case .pulse: return L("霓虹呼吸")
+        case .bounce: return L("弹跳入场")
+        case .karaoke: return L("逐行染色")
+        case .floatTrail: return L("漂浮拖尾")
+        case .typewriter: return L("打字机")
         }
     }
     /// Effect colour when the style stores none.
@@ -35,6 +58,19 @@ public enum SubtitleEffect: String, Codable, CaseIterable {
         case .extrude: return RGBA(0.75,0.2,0.1)
         case .doubleOutline: return RGBA(1,0.85,0.1)
         case .hardShadow: return RGBA(0,0,0,0.85)
+        case .chrome: return RGBA(0.94,0.48,0.04)
+        case .duotone: return RGBA(0.97,0.16,0.38)
+        case .rainbow: return RGBA(0.96,0.14,0.46)
+        case .chromatic: return RGBA(1,0.05,0.24)
+        case .sticker: return RGBA(0.45,0.19,0.9)
+        case .echo: return RGBA(0.15,0.44,1)
+        case .marker: return RGBA(0.19,0.94,0.59)
+        case .sheen: return RGBA(1,0.58,0.06)
+        case .pulse: return RGBA(0.08,0.82,1)
+        case .bounce: return RGBA(0.98,0.17,0.36)
+        case .karaoke: return RGBA(0.12,0.66,1)
+        case .floatTrail: return RGBA(0.54,0.28,1)
+        case .typewriter: return RGBA(0.08,0.77,0.68)
         }
     }
 }
@@ -62,6 +98,9 @@ public struct SubtitleStyle: Codable, Equatable {
     public var effect: SubtitleEffect? = nil
     /// Effect colour; nil uses the effect's default.
     public var effectColor: RGBA? = nil
+    /// Older projects show a caret while the text is being typed.
+    public var showTypewriterCursor: Bool?
+    public var showsTypewriterCursor: Bool { showTypewriterCursor ?? true }
     public var isBold: Bool { bold ?? false }
     public var isItalic: Bool { italic ?? false }
     public var effectTint: RGBA { effectColor ?? effect?.defaultColor ?? .white }
@@ -88,6 +127,22 @@ public struct Cue: Codable, Equatable, Identifiable {
     public var style: SubtitleStyle?
     public init(id: UUID = UUID(), language: Language, start: Int64, end: Int64, text: String, style: SubtitleStyle? = nil, trackID: UUID? = nil) {
         self.id=id; self.trackID=trackID; self.language=language; self.start=start; self.end=end; self.text=text; self.style=style
+    }
+
+    /// Reveal whole grapheme clusters. Spaces and line breaks come with the next
+    /// character. Reserve the last fifth of the cue for reading the full text.
+    public func typewriterPrefix(at ms: Int64) -> Substring {
+        guard ms >= start else { return text.prefix(0) }
+        let steps=text.reduce(0) { $0 + ($1.isWhitespace ? 0 : 1) } - 1
+        let typingTime=min(Double(end-start)*0.8,Double(steps)*350)
+        let elapsed=Double(ms-start)
+        guard elapsed < typingTime else { return text[...] }
+        var remaining=1+Int(elapsed*Double(steps)/typingTime)
+        for index in text.indices where !text[index].isWhitespace {
+            remaining-=1
+            if remaining == 0 { return text[...index] }
+        }
+        return text[...]
     }
 }
 public struct TextTrack: Codable, Equatable, Identifiable {

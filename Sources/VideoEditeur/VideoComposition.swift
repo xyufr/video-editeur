@@ -344,14 +344,15 @@ final class EditCompositor: NSObject, AVVideoCompositing {
                 if !active.isEmpty {
                     let styles=active.map { instruction.project.style(for:$0) }
                     let overlay: CIImage?
-                    if let cached=self.subtitleCache,cached.size == size,cached.cues == active,cached.styles == styles {
+                    let animated=styles.contains { $0.effect?.isAnimated == true }
+                    if !animated,let cached=self.subtitleCache,cached.size == size,cached.cues == active,cached.styles == styles {
                         overlay=cached.image
                     } else {
                         guard let cg=CGContext(data:nil,width:Int(size.width),height:Int(size.height),bitsPerComponent:8,bytesPerRow:0,space:Self.sRGBSpace,bitmapInfo:CGImageAlphaInfo.premultipliedLast.rawValue) else { request.finish(with:SubtitleError.invalid(L("无法绘制字幕"))); return }
-                        SubtitleRenderer.draw(cues:active,project:instruction.project,size:size,context:cg)
+                        SubtitleRenderer.draw(cues:active,project:instruction.project,at:ms,size:size,context:cg)
                         if let image=cg.makeImage() {
                             let ci=CIImage(cgImage:image)
-                            self.subtitleCache=SubtitleCache(size:size,cues:active,styles:styles,image:ci)
+                            if !animated { self.subtitleCache=SubtitleCache(size:size,cues:active,styles:styles,image:ci) }
                             overlay=ci
                         } else {
                             overlay=nil

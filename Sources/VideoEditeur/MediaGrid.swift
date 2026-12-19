@@ -44,14 +44,20 @@ final class MediaCard: NSButton, NSDraggingSource {
             let size=NSSize(width:image.size.width*scale,height:image.size.height*scale)
             image.draw(in:CGRect(x:box.midX-size.width/2,y:box.midY-size.height/2,width:size.width,height:size.height),from:.zero,operation:.sourceOver,fraction:isEnabled ? 1 : 0.5)
         } else {
-            let image=NSImage(systemSymbolName:isMusic ? "music.note" : "film",accessibilityDescription:nil)
-            image?.draw(in:CGRect(x:box.midX-13,y:box.midY-13,width:26,height:26))
+            let p=Theme.palette
+            Theme.mix(p.timeline,p.accent,0.12).setFill(); box.fill()
+            if let icon=NSImage(systemSymbolName:isMusic ? "music.note" : "film",accessibilityDescription:nil) {
+                let tinted=NSImage(size:icon.size,flipped:false) { rect in
+                    icon.draw(in:rect); p.accent.setFill(); rect.fill(using:.sourceAtop); return true
+                }
+                tinted.draw(in:CGRect(x:box.midX-11,y:box.midY-11,width:22,height:22))
+            }
         }
         func badge(_ value: String, right: Bool) {
-            let attrs: [NSAttributedString.Key:Any]=[.font:NSFont.systemFont(ofSize:9),.foregroundColor:NSColor.white]
+            let attrs: [NSAttributedString.Key:Any]=[.font:NSFont.monospacedDigitSystemFont(ofSize:9,weight:.medium),.foregroundColor:NSColor.white]
             let width=min(box.width,(value as NSString).size(withAttributes:attrs).width+6)
-            let r=CGRect(x:right ? box.maxX-width : box.minX,y:box.maxY-15,width:width,height:15)
-            NSColor.black.withAlphaComponent(0.65).setFill(); r.fill()
+            let r=CGRect(x:right ? box.maxX-width-4 : box.minX+4,y:right ? box.minY+4 : box.maxY-19,width:width,height:15)
+            NSColor.black.withAlphaComponent(0.72).setFill(); NSBezierPath(roundedRect:r,xRadius:4,yRadius:4).fill()
             (value as NSString).draw(in:r.insetBy(dx:3,dy:1),withAttributes:attrs)
         }
         if isAdded { badge(L("已添加"),right:false) }; badge(duration,right:true)
@@ -106,6 +112,9 @@ final class MediaGridView: NSView {
     override var isFlipped: Bool { true }
     var cards: [MediaCard]=[]
     func arrange(width: CGFloat, minimumHeight: CGFloat) {
+        for placeholder in subviews.compactMap({$0 as? PanelPlaceholder}) {
+            placeholder.frame=CGRect(x:0,y:0,width:width,height:minimumHeight)
+        }
         let columns=max(1,Int((width+10)/118)),gap: CGFloat=10
         let cardWidth=max(1,(width-CGFloat(columns-1)*gap)/CGFloat(columns))
         let cardHeight=cardWidth*0.6+24
@@ -127,7 +136,7 @@ enum MediaGridSignature: Equatable {
         let duration: Int64
         let isAdded: Bool
     }
-    case project(items: [ProjectItem], busy: Bool)
+    case project(items: [ProjectItem], searching: Bool, busy: Bool)
     case local(items: [LocalItem], message: String, busy: Bool)
 }
 extension EditorController {
@@ -147,7 +156,7 @@ extension EditorController {
         let query=mediaSearch.stringValue.trimmingCharacters(in:.whitespacesAndNewlines)
         let entries=project.allClips.map { MediaGridSignature.ProjectItem(id:$0.id,path:$0.path,duration:$0.duration,isMusic:false) } + project.music.map { MediaGridSignature.ProjectItem(id:$0.id,path:$0.path,duration:$0.duration,isMusic:true) }
         let filtered=entries.filter { query.isEmpty || URL(fileURLWithPath:$0.path).lastPathComponent.localizedCaseInsensitiveContains(query) }
-        let signature=MediaGridSignature.project(items:filtered,busy:busy)
+        let signature=MediaGridSignature.project(items:filtered,searching:!query.isEmpty,busy:busy)
         if mediaGridSignature == signature {
             updateMediaGridSelection()
             return
@@ -155,6 +164,12 @@ extension EditorController {
         mediaGridSignature=signature
         for view in mediaGrid.subviews { view.removeFromSuperview() }
         mediaGrid.cards=[]
+        if filtered.isEmpty {
+            let placeholder=PanelPlaceholder(symbol:query.isEmpty ? "film.stack" : "magnifyingglass",
+                                             title:query.isEmpty ? L("拖入视频或音乐") : L("没有匹配的素材"),
+                                             detail:query.isEmpty ? "⌘I" : "")
+            mediaGrid.addSubview(placeholder)
+        }
         for item in filtered {
             let name=URL(fileURLWithPath:item.path).lastPathComponent
             let card=MediaCard(); card.filename=name; card.duration=String(format:"%02lld:%02lld",item.duration/60000,(item.duration/1000)%60)
