@@ -34,6 +34,8 @@ final class EditorController: NSViewController, NSTableViewDataSource, NSTableVi
     var selectedMusic: UUID?
     var selectedClip: UUID?
     var selected: UUID?
+    var selectedSplitMark: Int64?
+    var splitMarkNudgeOriginal: (project: Project, mark: Int64)?
     var current: Int64=0
     /// Cover drawn over the preview like a player poster (see CoverArt.swift).
     let coverPoster=CoverPosterView()
@@ -66,6 +68,7 @@ final class EditorController: NSViewController, NSTableViewDataSource, NSTableVi
     var subtitleFileRetryDirectory: URL?
     var subtitleFileRetryProject: Project?
     var exporter: VideoExporter?
+    var splitExporter: SplitVideoExporter?
     var busy=false
     var autosave: DispatchWorkItem?
     let root=LayoutView(), header=NSView(), left=NSView(), center=DropView(), right=NSView(), bottom=NSView()
@@ -331,6 +334,13 @@ final class EditorController: NSViewController, NSTableViewDataSource, NSTableVi
         }
         timeline.editVideo={[weak self] in self?.editSelectedVideo() }
         timeline.requestMusicWaveform={[weak self] music in self?.loadMusicWaveform(music) }
+        timeline.selectSplitMark={[weak self] mark in self?.selectSplitMark(mark) }
+        timeline.moveSplitMark={[weak self] oldTime,newTime in self?.moveSplitMark(from:oldTime,to:newTime) }
+        timeline.addSplitMark={[weak self] time in self?.addSplitMark(at:time) }
+        timeline.removeSplitMark={[weak self] time in self?.removeSplitMark(at:time) }
+        timeline.clearSplitMarks={[weak self] in self?.clearAllSplitMarks() }
+        timeline.openBatchSplitMarks={[weak self] in self?.showBatchSplitMarks() }
+        timeline.openSplitExport={[weak self] in self?.exportSplitVideos() }
         let clipEdit=ActionButton(L("剪辑 / 特效"),symbol:"scissors",action:{[weak self] in self?.editSelectedVideo()}); clipEdit.identifier=NSUserInterfaceItemIdentifier("clipEdit"); bottom.addSubview(clipEdit)
         let cutActions: [(String,String,()->Void)] = [
             ("splitVideo",L("在播放头分割选中素材（⌘B）"),{[weak self] in self?.splitSelectedVideo()}),
@@ -348,6 +358,18 @@ final class EditorController: NSViewController, NSTableViewDataSource, NSTableVi
         endTogether.identifier=NSUserInterfaceItemIdentifier("endTogether"); endTogether.imagePosition = .imageOnly
         endTogether.toolTip=L("让分屏视频同时结束（按最短的视频裁剪）"); endTogether.setAccessibilityLabel(L("同时结束"))
         bottom.addSubview(endTogether)
+        let addSplitMarkButton=ActionButton("",action:{[weak self] in self?.addSplitMarkAtPlayhead()})
+        addSplitMarkButton.identifier=NSUserInterfaceItemIdentifier("addSplitMark")
+        addSplitMarkButton.image=timelineSplitMarkIcon(); addSplitMarkButton.imagePosition = .imageOnly
+        addSplitMarkButton.toolTip=L("在播放头添加分割线（⇧⌘B）· 拖动标尺上的橙色标记可调整位置")
+        addSplitMarkButton.setAccessibilityLabel(L("添加分割线"))
+        bottom.addSubview(addSplitMarkButton)
+        let splitExportButton=ActionButton("",action:{[weak self] in self?.exportSplitVideos()})
+        splitExportButton.identifier=NSUserInterfaceItemIdentifier("splitExport")
+        splitExportButton.image=timelineSplitExportIcon(); splitExportButton.imagePosition = .imageOnly
+        splitExportButton.toolTip=L("分段导出（⇧⌘E）· 添加分割线后可一次导出多个视频")
+        splitExportButton.setAccessibilityLabel(L("分段导出"))
+        bottom.addSubview(splitExportButton)
         table.onDeselect={[weak self] in self?.clearSelection() }
         overlay.onDeselect={[weak self] in self?.clearSelection() }
         timeline.onDeselect={[weak self] in self?.clearSelection() }
@@ -382,7 +404,7 @@ final class EditorController: NSViewController, NSTableViewDataSource, NSTableVi
         timeline.select={[weak self] in self?.pauseForEditing(); self?.select($0)}; timeline.seek={[weak self] in self?.seek($0)}
         timeline.edit={[weak self] id,start,end in self?.updateCue(id) { c,_ in c.start=start; c.end=end }; self?.refreshInspector() }
         root.addSubview(statusLabel); progress.style = .bar; progress.isIndeterminate=false; progress.minValue=0; progress.maxValue=1; root.addSubview(progress); progress.isHidden=true
-        cancelButton=ActionButton(L("取消"),symbol:"xmark.circle",action:{[weak self] in self?.generation?.cancel(); self?.exporter?.cancel(); self?.statusLabel.stringValue=L("正在取消…")}); cancelButton.style(.plain); root.addSubview(cancelButton); cancelButton.isHidden=true
+        cancelButton=ActionButton(L("取消"),symbol:"xmark.circle",action:{[weak self] in self?.generation?.cancel(); self?.exporter?.cancel(); self?.splitExporter?.cancel(); self?.statusLabel.stringValue=L("正在取消…")}); cancelButton.style(.plain); root.addSubview(cancelButton); cancelButton.isHidden=true
         for (divider,title) in [(leftDivider,L("素材面板")),(rightDivider,L("字幕属性面板"))] {
             divider.isVertical=true; divider.toolTip=L("左右拖动调整{0}宽度；双击恢复默认", [String(describing: title)])
             divider.setAccessibilityLabel(L("调整{0}宽度", [String(describing: title)])); root.addSubview(divider)
@@ -435,9 +457,9 @@ final class EditorController: NSViewController, NSTableViewDataSource, NSTableVi
                   window.isKeyWindow,window.attachedSheet == nil,NSApp.modalWindow == nil,
                   event.keyCode == 51 || event.keyCode == 117,
                   event.modifierFlags.intersection([.command,.control,.option,.shift]).isEmpty,
-                  !(window.firstResponder is NSText),!self.busy,(self.selected != nil || self.selectedClip != nil || self.selectedMusic != nil || self.overlay.eraseRect != nil) else { return event }
+                  !(window.firstResponder is NSText),!self.busy,(self.selected != nil || self.selectedClip != nil || self.selectedMusic != nil || self.selectedSplitMark != nil || self.overlay.eraseRect != nil) else { return event }
             // Holding Delete must not remove successive playback-selected clips.
-            if !event.isARepeat { self.pauseForEditing(); if self.overlay.eraseMode,self.overlay.eraseRect != nil { self.applySelectedEraseRegion() } else if self.selectedMusic != nil { self.deleteMusic() } else if self.selectedClip != nil { self.deleteSelectedVideo() } else { self.deleteSubtitle() } }
+            if !event.isARepeat { self.pauseForEditing(); if self.overlay.eraseMode,self.overlay.eraseRect != nil { self.applySelectedEraseRegion() } else if self.selectedSplitMark != nil { self.deleteSelectedSplitMark() } else if self.selectedMusic != nil { self.deleteMusic() } else if self.selectedClip != nil { self.deleteSelectedVideo() } else { self.deleteSubtitle() } }
             return nil
         }
         playbackKeyMonitor=NSEvent.addLocalMonitorForEvents(matching:.keyDown) { [weak self] event in
@@ -453,15 +475,23 @@ final class EditorController: NSViewController, NSTableViewDataSource, NSTableVi
             if !event.isARepeat { self.togglePlay() }
             return nil
         }
-        // Arrow keys move the selected subtitle; holding a key is one undo step, committed when it is released.
+        // Arrow keys move the selected subtitle or split mark; holding a key is one undo step, committed on key up.
         nudgeKeyMonitor=NSEvent.addLocalMonitorForEvents(matching:[.keyDown,.keyUp]) { [weak self] event in
             guard let self,let window=self.view.window,event.window === window,window.isKeyWindow,window.attachedSheet == nil,NSApp.modalWindow == nil,
                   let direction=SubtitleNudge.direction(keyCode:event.keyCode) else { return event }
-            if event.type == .keyUp { if self.nudgingID != nil { self.finishNudge() }; return event }
+            if event.type == .keyUp {
+                if self.nudgingID != nil { self.finishNudge() }
+                if self.splitMarkNudgeOriginal != nil { self.finishSplitMarkNudge() }
+                return event
+            }
             guard event.modifierFlags.intersection([.command,.control,.option]).isEmpty,
                   !(window.firstResponder is NSText),!(window.firstResponder is NSTableView),
-                  !self.busy,self.selectedClip == nil,self.selectedMusic == nil,!self.overlay.eraseMode,
-                  let id=self.selected else { return event }
+                  !self.busy,self.selectedClip == nil,self.selectedMusic == nil,!self.overlay.eraseMode else { return event }
+            if self.selectedSplitMark != nil, direction == .left || direction == .right {
+                self.nudgeSplitMark(direction,coarse:event.modifierFlags.contains(.shift))
+                return nil
+            }
+            guard let id=self.selected else { return event }
             self.nudgeSubtitle(id,direction,coarse:event.modifierFlags.contains(.shift))
             return nil
         }
@@ -567,9 +597,9 @@ final class EditorController: NSViewController, NSTableViewDataSource, NSTableVi
         if !inspectorPositioned || wasAtTop { inspectorScroll.contentView.scroll(to:NSPoint(x:0,y:max(0,inspector.frame.height-inspectorScroll.contentSize.height))); inspectorPositioned=true }
         bottom.frame=NSRect(x:margin,y:statusH,width:w-20,height:bottomH)
         layoutTitle(in:bottom,top:bottomH)
-        let timelineTools=["newText","deleteTrack","clipEdit","splitVideo","trimVideoLeft","trimVideoRight","endTogether"]
+        let timelineTools=["newText","deleteTrack","clipEdit","splitVideo","trimVideoLeft","trimVideoRight","endTogether","addSplitMark","splitExport"]
         for (index,name) in timelineTools.enumerated() {
-            let x=116+CGFloat(index)*38+(index >= 2 ? 10 : 0)
+            let x=116+CGFloat(index)*38+(index >= 2 ? 10 : 0)+(index >= 7 ? 10 : 0)
             bottom.subviews.first{$0.identifier?.rawValue == name}?.frame=NSRect(x:x,y:bottomH-37,width:34,height:30)
         }
         zoom.frame=NSRect(x:bottom.bounds.width-192,y:bottomH-34,width:150,height:24)
@@ -722,6 +752,7 @@ final class EditorController: NSViewController, NSTableViewDataSource, NSTableVi
         deselectedCueIDs=Set(project.active(at:current).map(\.id))
         selectedMusic=nil; timeline.selectedMusic=nil
         selectedClip=nil; timeline.selectedClip=nil
+        selectedSplitMark=nil; timeline.selectedSplitMark=nil
         selected=nil; setTableSelection([])
         overlay.selected=nil; overlay.needsDisplay=true; overlay.window?.invalidateCursorRects(for:overlay)
         timeline.selected=nil; timeline.needsDisplay=true
@@ -733,6 +764,7 @@ final class EditorController: NSViewController, NSTableViewDataSource, NSTableVi
         deselectedCueIDs=nil
         selectedMusic=nil; timeline.selectedMusic=nil
         selectedClip=nil; timeline.selectedClip=nil
+        selectedSplitMark=nil; timeline.selectedSplitMark=nil
         selected=id; preferredLanguage=cue.language
         if let id=cue.trackID,let item=textTrackChoice.itemArray.first(where:{$0.representedObject as? UUID == id}) { textTrackChoice.select(item) }
         syncLibrarySelection()
@@ -757,6 +789,7 @@ final class EditorController: NSViewController, NSTableViewDataSource, NSTableVi
         if previewStage.isInFullScreenMode && !hasTimelineMedia { toggleFullScreenPreview() }
         footageSearchProjectChanged()
         if let id=selectedClip,!project.allClips.contains(where:{$0.id == id}) { selectedClip=nil }
+        if let mark=selectedSplitMark,!project.splitPoints.contains(mark) { selectedSplitMark=nil }
         let document: NSView=showsGrid ? mediaGrid : table
         if tableScroll.documentView !== document { tableScroll.documentView=document }
         fileLabel.isHidden=showsGrid; mediaSearch.isHidden = !showsGrid; mediaImportButton.isHidden = !showsGrid; splitScreenButton.isHidden = !showsGrid
@@ -789,7 +822,7 @@ final class EditorController: NSViewController, NSTableViewDataSource, NSTableVi
         textTrackChoice.isEnabled = !busy && !project.tracks.isEmpty
         (bottom.subviews.first{$0.identifier?.rawValue == "deleteTrack"} as? NSButton)?.isEnabled = !busy && (!project.cues.isEmpty || !project.allClips.isEmpty || !project.music.isEmpty)
         for v in bottom.subviews where v.identifier?.rawValue == "newText" { (v as? NSButton)?.isEnabled = !busy && project.duration > 0 }
-        timeline.project=project; timeline.selectedClip=selectedClip; timeline.selected=selected; timeline.current=current; resizeTimeline()
+        timeline.project=project; timeline.selectedClip=selectedClip; timeline.selected=selected; timeline.selectedSplitMark=selectedSplitMark; timeline.current=current; resizeTimeline()
         emptyPreview.isHidden=hasTimelineMedia; preview.isHidden = !hasTimelineMedia
         emptyPreview.choose.isEnabled = !busy; playButton.isEnabled=hasTimelineMedia
         fullScreenButton.isEnabled=hasTimelineMedia
@@ -814,6 +847,7 @@ final class EditorController: NSViewController, NSTableViewDataSource, NSTableVi
     }
     func refreshPlayback() {
         refreshCutButtons()
+        refreshSplitMarkButtons()
         let timeState=(current,project.duration)
         if lastTimeLabelState?.current != timeState.0 || lastTimeLabelState?.duration != timeState.1 {
             lastTimeLabelState=timeState
@@ -1196,7 +1230,7 @@ final class EditorController: NSViewController, NSTableViewDataSource, NSTableVi
         if !preservingProject {
             archiveCurrentProject()
             timeline.subtitleTracksRequested=false
-            project=Project(); project.duration=Int64(seconds*1000); project.videoPath=url.path; projectURL=nil; UserDefaults.standard.removeObject(forKey:"projectURL"); selected=nil; history.removeAllActions(); retryDirectory=nil; UserDefaults.standard.removeObject(forKey:"pendingJob"); generateButton.title=L("生成字幕")
+            project=Project(); project.duration=Int64(seconds*1000); project.videoPath=url.path; projectURL=nil; UserDefaults.standard.removeObject(forKey:"projectURL"); selected=nil; selectedSplitMark=nil; timeline.selectedSplitMark=nil; history.removeAllActions(); retryDirectory=nil; UserDefaults.standard.removeObject(forKey:"pendingJob"); generateButton.title=L("生成字幕")
         } else {
             guard abs(Int64(seconds*1000)-project.duration) <= 1000 else { showError(SubtitleError.invalid(L("所选视频时长与工程不一致，请选择原视频"))); return }
             project.videoPath=url.path
@@ -1309,7 +1343,7 @@ final class EditorController: NSViewController, NSTableViewDataSource, NSTableVi
         player.pause(); player.replaceCurrentItem(with:nil)
         cancelRegionErase()
         timeline.subtitleTracksRequested=false
-        project=blank; projectURL=nil; selectedMusic=nil; timeline.selectedMusic=nil; selected=nil; selectedClip=nil; current=0
+        project=blank; projectURL=nil; selectedMusic=nil; timeline.selectedMusic=nil; selected=nil; selectedClip=nil; selectedSplitMark=nil; timeline.selectedSplitMark=nil; current=0
         deselectedCueIDs=nil; styleDragOriginal=nil; retryDirectory=nil
         UserDefaults.standard.removeObject(forKey:"projectURL")
         UserDefaults.standard.removeObject(forKey:"pendingJob")
@@ -1335,7 +1369,7 @@ final class EditorController: NSViewController, NSTableViewDataSource, NSTableVi
     }
     func openProject(_ url: URL) {
         guard !busy else { return }
-        do { let loaded=try Project.read(url); archiveCurrentProject(); timeline.subtitleTracksRequested=false; project=loaded; projectURL=url; UserDefaults.standard.set(url.path,forKey:"projectURL"); UserDefaults.standard.removeObject(forKey:"pendingJob"); selected=nil; retryDirectory=nil; history.removeAllActions(); attachProjectVideo() } catch { showError(error) }
+        do { let loaded=try Project.read(url); archiveCurrentProject(); timeline.subtitleTracksRequested=false; project=loaded; projectURL=url; UserDefaults.standard.set(url.path,forKey:"projectURL"); UserDefaults.standard.removeObject(forKey:"pendingJob"); selected=nil; selectedSplitMark=nil; timeline.selectedSplitMark=nil; retryDirectory=nil; history.removeAllActions(); attachProjectVideo() } catch { showError(error) }
     }
     func attachProjectVideo() {
         if project.videoClips != nil || !project.music.isEmpty || project.isVideoMuted || project.isVideoHidden { restoreEditedProject(); return }
@@ -1490,21 +1524,27 @@ final class EditorController: NSViewController, NSTableViewDataSource, NSTableVi
         if project.isAudioOnly { exportLyrics(); return }
         guard !project.videoPath.isEmpty else { return }
         guard let choice=chooseExport() else { return }
-        guard case let .video(color,subtitleFiles)=choice else { exportSubtitleFilesOnly(); return }
-        let panel=NSSavePanel(); panel.allowedContentTypes=[.mpeg4Movie]; panel.nameFieldStringValue=URL(fileURLWithPath:project.videoPath).deletingPathExtension().lastPathComponent+"-subtitles.mp4"
-        panel.directoryURL=videoOutputDirectory
-        guard panel.runModal() == .OK,let url=panel.url else { return }
-        UserDefaults.standard.set(url.deletingLastPathComponent().path,forKey:"editor.videoOutputDirectory")
-        let snapshot=project, job=VideoExporter(); exporter=job; setBusy(true,indeterminate:false); progress.doubleValue=0; statusLabel.stringValue=L("正在导出 {0}…", [String(describing: color.title)])
-        DispatchQueue.global(qos:.userInitiated).async { [weak self] in
-            do {
-                var last=Date.distantPast
-                try job.run(project:snapshot,destination:url,color:color) { value in
-                    if Date().timeIntervalSince(last)>0.15 || value == 1 { last=Date(); DispatchQueue.main.async { self?.progress.doubleValue=value; self?.statusLabel.stringValue=L("正在导出 · {0}%", [String(describing: Int(value*100))]) } }
-                }
-                let srt=subtitleFiles ? try EditorController.writeSubtitleFiles(project:snapshot,besides:url) : []
-                DispatchQueue.main.async { self?.exporter=nil; self?.setBusy(false); self?.statusLabel.stringValue=L("导出完成：{0}", [String(describing: url.lastPathComponent)])+(srt.isEmpty ? "" : " · "+L("字幕文件：{0}",[srt.map(\.lastPathComponent).joined(separator:"、")])); NSWorkspace.shared.activateFileViewerSelecting([url]+srt) }
-            } catch { DispatchQueue.main.async { self?.exporter=nil; self?.setBusy(false); self?.statusLabel.stringValue=error.localizedDescription; self?.showError(error) } }
+        switch choice {
+        case .subtitlesOnly:
+            exportSubtitleFilesOnly(); return
+        case let .splitVideos(color,subtitleFiles):
+            presentSplitExportDialog(preferredColor:color,preferredSubtitles:subtitleFiles); return
+        case let .video(color,subtitleFiles):
+            let panel=NSSavePanel(); panel.allowedContentTypes=[.mpeg4Movie]; panel.nameFieldStringValue=URL(fileURLWithPath:project.videoPath).deletingPathExtension().lastPathComponent+"-subtitles.mp4"
+            panel.directoryURL=videoOutputDirectory
+            guard panel.runModal() == .OK,let url=panel.url else { return }
+            UserDefaults.standard.set(url.deletingLastPathComponent().path,forKey:"editor.videoOutputDirectory")
+            let snapshot=project, job=VideoExporter(); exporter=job; setBusy(true,indeterminate:false); progress.doubleValue=0; statusLabel.stringValue=L("正在导出 {0}…", [String(describing: color.title)])
+            DispatchQueue.global(qos:.userInitiated).async { [weak self] in
+                do {
+                    var last=Date.distantPast
+                    try job.run(project:snapshot,destination:url,color:color) { value in
+                        if Date().timeIntervalSince(last)>0.15 || value == 1 { last=Date(); DispatchQueue.main.async { self?.progress.doubleValue=value; self?.statusLabel.stringValue=L("正在导出 · {0}%", [String(describing: Int(value*100))]) } }
+                    }
+                    let srt=subtitleFiles ? try EditorController.writeSubtitleFiles(project:snapshot,besides:url) : []
+                    DispatchQueue.main.async { self?.exporter=nil; self?.setBusy(false); self?.statusLabel.stringValue=L("导出完成：{0}", [String(describing: url.lastPathComponent)])+(srt.isEmpty ? "" : " · "+L("字幕文件：{0}",[srt.map(\.lastPathComponent).joined(separator:"、")])); NSWorkspace.shared.activateFileViewerSelecting([url]+srt) }
+                } catch { DispatchQueue.main.async { self?.exporter=nil; self?.setBusy(false); self?.statusLabel.stringValue=error.localizedDescription; self?.showError(error) } }
+            }
         }
     }
     @objc func showSettings() {

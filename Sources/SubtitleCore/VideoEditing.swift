@@ -117,6 +117,7 @@ extension Project {
     public func replacingClips(_ clips: [VideoClip], origins: [UUID:UUID] = [:]) throws -> Project {
         var next=self; next.videoClips=clips; next.videoPath=next.allClips.first?.path ?? ""
         next.duration=next.videoDuration
+        next.clampSplitMarks()
         try next.validateClips()
         let old=placements, new=next.placements
         func visible(_ placements: [ClipPlacement],_ i: Int) -> (Int64,Int64) {

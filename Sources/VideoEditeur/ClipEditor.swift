@@ -211,31 +211,44 @@ extension EditorController {
         } catch { showError(error) }
     }
     static let exportSubtitleFilesKey="editor.exportSubtitleFiles"
-    enum ExportChoice { case video(VideoColor,subtitleFiles: Bool), subtitlesOnly }
+    enum ExportChoice { case video(VideoColor,subtitleFiles: Bool), splitVideos(VideoColor,subtitleFiles: Bool), subtitlesOnly }
     /// Output format and whether SRT files are written beside the video (remembered between exports),
-    /// or the subtitle files alone.
+    /// split-by-lines mode when split marks exist, or the subtitle files alone.
     func chooseExport() -> ExportChoice? {
         do {
             let (alert,choice,subtitles,formats)=try exportOptionsAlert()
+            let splitToggle=alert.accessoryView?.subviews.first { $0.identifier?.rawValue == "exportSplitByMarks" } as? NSButton
             let response=alert.runModal()
             if response == .alertSecondButtonReturn { return .subtitlesOnly }
             guard response == .alertFirstButtonReturn else { return nil }
             if subtitles.isEnabled { UserDefaults.standard.set(subtitles.state == .on,forKey:Self.exportSubtitleFilesKey) }
-            return .video(formats[choice.indexOfSelectedItem],subtitleFiles:subtitles.state == .on)
+            let color=formats[choice.indexOfSelectedItem]
+            let includeSRT=subtitles.state == .on
+            if splitToggle?.state == .on { return .splitVideos(color,subtitleFiles:includeSRT) }
+            return .video(color,subtitleFiles:includeSRT)
         } catch { showError(error); return nil }
     }
     func exportOptionsAlert() throws -> (NSAlert,NSPopUpButton,NSButton,[VideoColor]) {
         do {
             let (formats,description)=try MediaProbe.formats(project)
             let alert=NSAlert(); alert.messageText=L("选择输出格式"); alert.informativeText=description
-            let box=NSView(frame:NSRect(x:0,y:0,width:420,height:62))
-            let choice=NSPopUpButton(frame:NSRect(x:0,y:32,width:420,height:28)); choice.addItems(withTitles:formats.map(\.title)); choice.selectItem(at:formats.count-1); box.addSubview(choice)
+            let hasSplits=project.hasSplitMarks
+            let box=NSView(frame:NSRect(x:0,y:0,width:420,height:hasSplits ? 90 : 62))
+            let choice=NSPopUpButton(frame:NSRect(x:0,y:hasSplits ? 60 : 32,width:420,height:28)); choice.addItems(withTitles:formats.map(\.title)); choice.selectItem(at:formats.count-1); box.addSubview(choice)
             let languages=project.subtitleFiles().map(\.language)
-            let subtitles=NSButton(checkboxWithTitle:L("同时导出字幕文件（SRT）"),target:nil,action:nil); subtitles.frame=NSRect(x:2,y:2,width:416,height:22)
+            let subtitles=NSButton(checkboxWithTitle:L("同时导出字幕文件（SRT）"),target:nil,action:nil); subtitles.frame=NSRect(x:2,y:hasSplits ? 30 : 2,width:416,height:22)
             subtitles.toolTip=languages.isEmpty ? L("工程中没有字幕") : L("在视频旁保存 {0}，时间按导出速度",[languages.map { "."+$0.rawValue+".srt" }.joined(separator:" / ")])
             subtitles.isEnabled = !languages.isEmpty
             subtitles.state = !languages.isEmpty && UserDefaults.standard.bool(forKey:Self.exportSubtitleFilesKey) ? .on : .off
             subtitles.identifier=NSUserInterfaceItemIdentifier("exportSubtitleFiles"); box.addSubview(subtitles)
+            if hasSplits {
+                let split=NSButton(checkboxWithTitle:L("按分割线分段导出（共 {0} 个视频）",[String(project.splitSegments.count)]),target:nil,action:nil)
+                split.frame=NSRect(x:2,y:2,width:416,height:22)
+                split.state = .on
+                split.identifier=NSUserInterfaceItemIdentifier("exportSplitByMarks")
+                split.toolTip=L("将按当前 {0} 条分割线一次导出 {1} 个视频；取消勾选则导出整个完整视频",[String(project.splitPoints.count),String(project.splitSegments.count)])
+                box.addSubview(split)
+            }
             alert.accessoryView=box; alert.addButton(withTitle:L("继续导出"))
             let only=alert.addButton(withTitle:L("只导出字幕")); only.isEnabled = !languages.isEmpty; only.identifier=NSUserInterfaceItemIdentifier("exportSubtitlesOnly")
             only.toolTip=languages.isEmpty ? L("工程中没有字幕") : L("不导出视频，直接在导出目录保存 {0}",[languages.map { "."+$0.rawValue+".srt" }.joined(separator:" / ")])

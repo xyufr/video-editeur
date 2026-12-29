@@ -82,6 +82,14 @@ extension EditorController: NSMenuItemValidation {
     func validateMenuItem(_ item: NSMenuItem) -> Bool {
         if item.action == #selector(chooseProject) { return !busy }
         if item.action == #selector(saveProject) { return canSaveProject }
+        if item.action == #selector(undoAction) { return !busy && NSApp.modalWindow == nil && history.canUndo }
+        if item.action == #selector(redoAction) { return !busy && NSApp.modalWindow == nil && history.canRedo }
+        if item.action == #selector(addSplitMarkAtPlayhead) { return !busy && NSApp.modalWindow == nil && !project.allClips.isEmpty && current > 0 && current < project.duration }
+        if item.action == #selector(showBatchSplitMarks) { return !busy && NSApp.modalWindow == nil && !project.allClips.isEmpty && project.duration > 1 }
+        if item.action == #selector(clearAllSplitMarks) { return !busy && NSApp.modalWindow == nil && project.hasSplitMarks }
+        if item.action == #selector(jumpToPreviousSplitMark) { return !busy && NSApp.modalWindow == nil && project.previousSplitMark(before: current) != nil }
+        if item.action == #selector(jumpToNextSplitMark) { return !busy && NSApp.modalWindow == nil && project.nextSplitMark(after: current) != nil }
+        if item.action == #selector(exportSplitVideos) { return !busy && NSApp.modalWindow == nil && !project.allClips.isEmpty && project.duration > 0 }
         if item.action == #selector(toggleMediaPanel) { item.state=isPanelShown(0) ? .on : .off }
         if item.action == #selector(toggleInspectorPanel) { item.state=isPanelShown(2) ? .on : .off }
         if item.action == #selector(toggleTimelinePanel) { item.state=panelToggles.isSelected(forSegment:1) ? .on : .off }

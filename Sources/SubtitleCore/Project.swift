@@ -176,6 +176,8 @@ public struct Project: Codable, Equatable {
     public var canvasRatio: Double?
     /// MP4 cover art; nil in older projects exports without cover art.
     public var cover: VideoCover?
+    /// Timeline split points (ms, strictly increasing inside 0..<duration) for batch split export; nil in older projects.
+    public var splitMarks: [Int64]?
     public var textTracks: [TextTrack]?
     public var tracks: [TextTrack] { textTracks ?? [] }
     public var version = 1
@@ -319,6 +321,7 @@ public struct Project: Codable, Equatable {
         guard isCanvasRatioValid else { throw SubtitleError.invalid(L("分屏画面位置无效")) }
         try validateClips()
         try validateLayers()
+        try validateSplitMarks()
         guard version == 1 else { throw SubtitleError.invalid(L("不支持的工程版本：{0}", [String(describing: version)])) }
         guard duration >= 0 else { throw SubtitleError.invalid(L("工程时间或字幕 ID 无效")) }
         let trackList = tracks

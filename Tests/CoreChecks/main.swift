@@ -1221,6 +1221,123 @@ do {
         }
         return elapsed == clip.duration
     }
+    check("Split marks: add, move, remove, navigate, reject invalid/duplicate, and persist cleanly") {
+        var q=try Project().replacingClips([VideoClip(path:"/a.mp4",duration:10_000)])
+        q=try q.addingSplitMark(at:6000)
+        q=try q.addingSplitMark(at:2000)
+        guard q.splitPoints == [2000,6000], q.splitSegments.map(\.start) == [0,2000,6000], q.splitSegments.map(\.end) == [2000,6000,10_000] else { return false }
+        guard q.previousSplitMark(before:6000) == 2000, q.previousSplitMark(before:2000) == nil,
+              q.nextSplitMark(after:2000) == 6000, q.nextSplitMark(after:6000) == nil else { return false }
+        guard rejects({ _ = try q.addingSplitMark(at:0) }),
+              rejects({ _ = try q.addingSplitMark(at:10_000) }),
+              rejects({ _ = try q.addingSplitMark(at:2000) }),
+              rejects({ _ = try q.movingSplitMark(from:2000,to:6000) }) else { return false }
+        let moved=try q.movingSplitMark(from:2000,to:7500)
+        guard moved.splitPoints == [6000,7500] else { return false }
+        let data=try JSONEncoder().encode(moved)
+        let restored=try JSONDecoder().decode(Project.self,from:data)
+        try restored.validate()
+        let removed=try restored.removingSplitMark(at:6000)
+        let cleared=removed.clearingSplitMarks()
+        // Legacy projects without splitMarks decode cleanly as nil.
+        var legacy=Project(); legacy.duration=5000; legacy.videoPath="/a.mp4"
+        let legacyDecoded=try JSONDecoder().decode(Project.self,from:JSONEncoder().encode(legacy))
+        return restored == moved && removed.splitPoints == [7500] && cleared.splitMarks == nil && legacyDecoded.splitMarks == nil
+    }
+    check("Split marks: batch even, interval, clip boundaries, and clamping on trim") {
+        let q=try Project().replacingClips([VideoClip(path:"/a.mp4",duration:9000)])
+        let even=try q.settingEvenSplitMarks(parts:3)
+        let interval=try q.settingIntervalSplitMarks(intervalMs:2500)
+        guard even.splitPoints == [3000,6000], interval.splitPoints == [2500,5000,7500] else { return false }
+        guard rejects({ _ = try q.settingEvenSplitMarks(parts:1) }),
+              rejects({ _ = try q.settingIntervalSplitMarks(intervalMs:200) }),
+              rejects({ _ = try q.settingClipBoundarySplitMarks() }) else { return false }
+        // Trim video shorter than existing split marks: marks past the new end are dropped automatically.
+        let trimmed=try even.trimmingClip(even.clips[0].id,at:5000,removeBefore:false)
+        guard trimmed.duration == 5000, trimmed.splitPoints == [3000] else { return false }
+        // Multi-clip main track with dissolve: boundary lands at dissolve midpoint.
+        let c1=VideoClip(path:"/a.mp4",duration:4000)
+        var c2=VideoClip(path:"/b.mp4",duration:4000); c2.transition=1000
+        let multi=try Project().replacingClips([c1,c2])
+        let byClips=try multi.settingClipBoundarySplitMarks()
+        return byClips.splitPoints == [3500]
+    }
+    check("Split export slicing: preserves video, subtitles, text tracks, music, layers, speed, dissolves, and cover") {
+        var clip=VideoClip(path:"/main.mp4",duration:12_000); clip.speed=2 // 6000 ms timeline
+        var q=try Project().replacingClips([clip])
+        let track=TextTrack(name:"Title"); q.textTracks=[track]
+        q.cues=[
+            Cue(language:.fr,start:500,end:2500,text:"Un"),
+            Cue(language:.zh,start:1500,end:4500,text:"二"),
+            Cue(language:.zh,start:2000,end:5000,text:"标题",trackID:track.id)
+        ]
+        var music=BackgroundMusic(path:"/bgm.mp3",duration:10_000); music.start=1000
+        q.backgroundMusic=[music]
+        let overlayClip=VideoClip(path:"/layer.mp4",duration:3000)
+        q=try q.addingLayerTrack([overlayClip],at:2000)
+        q.cover=VideoCover(time:2500)
+        q.playbackRate=1.5
+        q=try q.addingSplitMark(at:2000)
+        q=try q.addingSplitMark(at:4000)
+        let segs=q.splitSegments
+        guard segs.count == 3 else { return false }
+        let s1=try q.sliced(from:segs[0].start,to:segs[0].end)
+        let s2=try q.sliced(from:segs[1].start,to:segs[1].end)
+        let s3=try q.sliced(from:segs[2].start,to:segs[2].end)
+        guard s1.duration == 2000, s2.duration == 2000, s3.duration == 2000 else { return false }
+        guard s1.clips[0].sourceStart == 0, s1.clips[0].sourceEnd == 4000,
+              s2.clips[0].sourceStart == 4000, s2.clips[0].sourceEnd == 8000,
+              s3.clips[0].sourceStart == 8000, s3.clips[0].sourceEnd == 12_000 else { return false }
+        // Subtitles clipped & shifted accurately.
+        guard s1.cues.map(\.start) == [500,1500], s1.cues.map(\.end) == [2000,2000] else { return false }
+        guard s2.cues.count == 3, s2.cues[0].start == 0, s2.cues[0].end == 500, s2.cues[1].start == 0, s2.cues[1].end == 2000 else { return false }
+        // Music clipped & shifted accurately.
+        guard s1.music.count == 1, s1.music[0].start == 1000, s1.music[0].sourceStart == 0, s1.music[0].sourceEnd == 1000 else { return false }
+        guard s2.music.count == 1, s2.music[0].start == 0, s2.music[0].sourceStart == 1000, s2.music[0].sourceEnd == 3000 else { return false }
+        // Additional video layer present in segments 2 & 3 only.
+        guard s1.layers.isEmpty, s2.layers.count == 1, s2.layers[0].start == 0, s2.layers[0].clip.sourceStart == 0, s2.layers[0].clip.sourceEnd == 2000 else { return false }
+        guard s3.layers.count == 1, s3.layers[0].start == 0, s3.layers[0].clip.sourceStart == 2000, s3.layers[0].clip.sourceEnd == 3000 else { return false }
+        // Frame cover falls in segment 2 only, shifted by -2000.
+        guard s1.cover == nil, s2.cover?.time == 500, s3.cover == nil, s2.speed == 1.5, s2.splitMarks == nil else { return false }
+        // Slicing through a dissolve succeeds cleanly without overlap errors.
+        var d1=VideoClip(path:"/a.mp4",duration:4000), d2=VideoClip(path:"/b.mp4",duration:4000); d2.transition=1000
+        let dissolved=try Project().replacingClips([d1,d2])
+        let cutInDissolveA=try dissolved.sliced(from:0,to:3400)
+        let cutInDissolveB=try dissolved.sliced(from:3400,to:7000)
+        guard cutInDissolveA.duration == 3400, cutInDissolveB.duration == 3600 else { return false }
+        // Slicing a pure timeline gap is rejected.
+        var gapped=try Project().replacingClips([VideoClip(path:"/a.mp4",duration:3000)])
+        gapped=try gapped.movingMainClip(gapped.clips[0].id,to:2000)
+        return rejects { _ = try gapped.sliced(from:0,to:1500) }
+    }
+    check("Split export naming pads digits, sanitizes prefix, and avoids collisions") {
+        let dir=URL(fileURLWithPath:"/tmp/split-test")
+        let segs=[SplitSegment(index:1,start:0,end:1000),SplitSegment(index:2,start:1000,end:2000),SplitSegment(index:10,start:9000,end:10_000)]
+        let urls=SplitExportNaming.outputURLs(prefix:"a/b:c",segments:segs,total:10,in:dir)
+        guard urls.map(\.lastPathComponent) == ["a-b-c-01.mp4","a-b-c-02.mp4","a-b-c-10.mp4"] else { return false }
+        let hundred=SplitExportNaming.fileName(prefix:"Trip",index:5,total:120)
+        let unique=SplitExportNaming.uniqueOutputURLs(prefix:"Trip",segments:Array(segs.prefix(2)),total:2,in:dir,exists:{ $0.lastPathComponent == "Trip-01.mp4" })
+        return hundred == "Trip-005.mp4" && unique.map(\.lastPathComponent) == ["Trip-2-01.mp4","Trip-2-02.mp4"]
+    }
+    check("Lossless split eligibility allows unmodified or contiguous split clips and rejects visual/audio edits") {
+        let base=try Project().replacingClips([VideoClip(path:"/movie.mp4",duration:10_000)])
+        guard base.canLosslessSplit, base.passthroughSlice == PassthroughSlice(path:"/movie.mp4",sourceStart:0,sourceEnd:10_000) else { return false }
+        // Contiguous clips from splitting the same file stay lossless-eligible.
+        let split=try base.splittingClip(base.clips[0].id,at:4000)
+        guard split.canLosslessSplit, split.passthroughSlice == PassthroughSlice(path:"/movie.mp4",sourceStart:0,sourceEnd:10_000) else { return false }
+        // Visible subtitle blocks lossless; hiding that subtitle row restores lossless eligibility.
+        var withSub=base; withSub.cues=[Cue(language:.zh,start:1000,end:2000,text:"你好")]
+        guard !withSub.canLosslessSplit, withSub.losslessSplitUnavailableReason != nil else { return false }
+        withSub.showChinese=false
+        guard withSub.canLosslessSplit else { return false }
+        // Effects, LUT, speed, music, mute, and cover each disable lossless mode.
+        var withFx=base; var fxClips=withFx.clips; fxClips[0].effects.brightness=0.2; withFx=try withFx.replacingClips(fxClips)
+        var withSpeed=base; withSpeed.playbackRate=1.5
+        var withMusic=base; withMusic.backgroundMusic=[BackgroundMusic(path:"/bgm.mp3",duration:5000)]
+        var withMute=base; withMute.muteVideoAudio=true
+        var withCover=base; withCover.cover=VideoCover(time:1000)
+        return !withFx.canLosslessSplit && !withSpeed.canLosslessSplit && !withMusic.canLosslessSplit && !withMute.canLosslessSplit && !withCover.canLosslessSplit
+    }
 }
 print("\(passed) passed, \(failures) failed")
 exit(failures == 0 ? 0:1)

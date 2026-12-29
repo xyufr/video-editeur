@@ -35,6 +35,7 @@ extension Project {
     public var videoDuration: Int64 { max(placements.last?.end ?? 0,layers.map(\.end).max() ?? 0) }
     public func replacingLayers(_ values: [VideoLayer]) throws -> Project {
         var next=self; next.videoClips=clips; next.videoLayers=values; next.duration=next.videoDuration
+        next.clampSplitMarks()
         next.videoPath=next.allClips.first?.path ?? ""
         next.cues=next.cues.compactMap { cue in
             guard cue.start<next.duration else { return nil }
@@ -111,6 +112,7 @@ extension Project {
             if value.gap != gap { value.timelineGap=gap }; main.append(value); end=entry.1+value.duration
         }
         next.videoClips=main; next.duration=next.videoDuration; next.videoPath=next.allClips.first?.path ?? ""
+        next.clampSplitMarks()
         next.cues=next.cues.compactMap { cue in
             guard cue.start<next.duration else { return nil }; var value=cue; value.end=min(value.end,next.duration); return value
         }

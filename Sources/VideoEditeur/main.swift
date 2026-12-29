@@ -21,7 +21,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
             let choice=NSMenuItem(title:title,action:#selector(changeInterfaceLanguage(_:)),keyEquivalent:""); choice.target=self; choice.representedObject=code
             choice.state=InterfaceLanguage.preferred.rawValue == code ? .on : .off; languageMenu.addItem(choice)
         }
-        let file=menu(L("文件")); item(file,L("新建工程"),#selector(EditorController.newProject),"n",editor); item(file,L("导入视频…"),#selector(EditorController.importVideo),"o",editor); item(file,L("打开工程…"),#selector(EditorController.chooseProject),"o",editor,shift:true); item(file,L("保存工程…"),#selector(EditorController.saveProject),"s",editor)
+        let file=menu(L("文件")); item(file,L("新建工程"),#selector(EditorController.newProject),"n",editor); item(file,L("导入视频…"),#selector(EditorController.importVideo),"o",editor); item(file,L("打开工程…"),#selector(EditorController.chooseProject),"o",editor,shift:true); item(file,L("保存工程…"),#selector(EditorController.saveProject),"s",editor); file.addItem(.separator()); item(file,L("分段导出…"),#selector(EditorController.exportSplitVideos),"e",editor,shift:true)
         let edit=menu(L("编辑")); item(edit,L("撤销"),#selector(EditorController.undoAction),"z",editor); item(edit,L("重做"),#selector(EditorController.redoAction),"z",editor,shift:true)
         edit.addItem(.separator()); item(edit,L("剪切"),#selector(NSText.cut(_:)),"x",nil); item(edit,L("复制"),#selector(NSText.copy(_:)),"c",nil); item(edit,L("粘贴"),#selector(NSText.paste(_:)),"v",nil); item(edit,L("全选"),#selector(NSText.selectAll(_:)),"a",nil)
         let clips=menu(L("视频剪辑"))
@@ -33,6 +33,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         item(clips,L("视频片段前移"),#selector(EditorController.moveVideoEarlier),"",editor)
         item(clips,L("视频片段后移"),#selector(EditorController.moveVideoLater),"",editor)
         item(clips,L("删除素材片段"),#selector(EditorController.deleteSelectedVideo),"",editor)
+        clips.addItem(.separator())
+        item(clips,L("在播放头添加分割线"),#selector(EditorController.addSplitMarkAtPlayhead),"b",editor,shift:true)
+        item(clips,L("批量添加分割线…"),#selector(EditorController.showBatchSplitMarks),"",editor)
+        item(clips,L("上一个分割线"),#selector(EditorController.jumpToPreviousSplitMark),"[",editor)
+        item(clips,L("下一个分割线"),#selector(EditorController.jumpToNextSplitMark),"]",editor)
+        item(clips,L("清除全部分割线"),#selector(EditorController.clearAllSplitMarks),"",editor)
+        item(clips,L("分段导出…"),#selector(EditorController.exportSplitVideos),"",editor)
         clips.addItem(.separator())
         item(clips,L("变速…"),#selector(EditorController.editClipSpeed),"r",editor,shift:true)
         item(clips,L("LUT 调色…"),#selector(EditorController.editColorLook),"l",editor,shift:true)
@@ -90,7 +97,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
             if alert.runModal() != .alertFirstButtonReturn { return .terminateCancel }
         }
         guard editor.confirmSaveBeforeClosing() else { return .terminateCancel }
-        editor.generation?.cancel(); editor.exporter?.cancel(); editor.stopAgentBridge()
+        editor.generation?.cancel(); editor.exporter?.cancel(); editor.splitExporter?.cancel(); editor.stopAgentBridge()
         editor.autosave?.cancel()
         editor.persistNow(); return .terminateNow
     }
@@ -236,6 +243,93 @@ if CommandLine.arguments.count == 2,CommandLine.arguments[1] == "--mcp" {
     if CommandLine.arguments[1] == "--smoke-export-hidden" { p.hideVideoTrack=true; p.cues=[] }
     let app=NSApplication.shared; _=app
     do { try VideoExporter().run(project:p,destination:destination) { _ in }; print("EXPORT_OK \(destination.path)") } catch { fputs("\(error)\n",stderr); exit(1) }
+} else if CommandLine.arguments.count >= 4,CommandLine.arguments[1] == "--smoke-split-export" {
+    // --smoke-split-export video out_dir: tests split lines (add/move/delete/batch + undo/redo), export options, and batch MP4+SRT export.
+    _=NSApplication.shared
+    do {
+        let source=URL(fileURLWithPath:CommandLine.arguments[2]), outDir=URL(fileURLWithPath:CommandLine.arguments[3])
+        try FileManager.default.createDirectory(at:outDir,withIntermediateDirectories:true)
+        var p=try Project().replacingClips([VideoClip(path:source.path,duration:try MediaProbe(source.path).duration)])
+        p.cues=[
+            Cue(language:.fr,start:0,end:1500,text:"Bonjour"),
+            Cue(language:.fr,start:1500,end:min(3000,p.duration),text:"Au revoir"),
+            Cue(language:.zh,start:0,end:1500,text:"你好"),
+            Cue(language:.zh,start:1500,end:min(3000,p.duration),text:"再见")
+        ].filter { $0.end > $0.start }
+        let editor=EditorController(); _=editor.view; editor.commit(p)
+        func step() { RunLoop.main.run(until:Date().addingTimeInterval(0.05)) }
+        step()
+        // Add, move, nudge, delete, undo, redo split lines (each action in its own undo group).
+        editor.seek(1000); editor.addSplitMarkAtPlayhead(); step()
+        guard editor.project.splitPoints == [1000] else { throw SubtitleError.invalid("Add split mark failed") }
+        editor.seek(2000); editor.addSplitMarkAtPlayhead(); step()
+        guard editor.project.splitPoints == [1000,2000] else { throw SubtitleError.invalid("Second split mark failed") }
+        editor.moveSplitMark(from:1000,to:1100); step()
+        guard editor.project.splitPoints == [1100,2000] else { throw SubtitleError.invalid("Move split mark failed") }
+        editor.undoAction(); step()
+        guard editor.project.splitPoints == [1000,2000] else { throw SubtitleError.invalid("Undo move split mark failed") }
+        editor.redoAction(); step()
+        guard editor.project.splitPoints == [1100,2000] else { throw SubtitleError.invalid("Redo move split mark failed") }
+        // Nudge split line right twice while holding arrow key -> commits as ONE undo step on key up.
+        editor.selectSplitMark(1100)
+        editor.nudgeSplitMark(.right,coarse:false)
+        editor.nudgeSplitMark(.right,coarse:false)
+        editor.finishSplitMarkNudge(); step()
+        guard editor.project.splitPoints == [1300,2000] else { throw SubtitleError.invalid("Nudge split mark failed: \(editor.project.splitPoints)") }
+        editor.undoAction(); step()
+        guard editor.project.splitPoints == [1100,2000] else { throw SubtitleError.invalid("Undo nudge split mark failed: \(editor.project.splitPoints)") }
+        editor.selectSplitMark(1100); editor.deleteSelectedSplitMark(); step()
+        guard editor.project.splitPoints == [2000] else { throw SubtitleError.invalid("Delete split mark failed") }
+        editor.undoAction(); step()
+        guard editor.project.splitPoints == [1100,2000] else { throw SubtitleError.invalid("Undo delete split mark failed") }
+        // Export options alert offers split export toggle when marks exist, while keeping 3 buttons.
+        let (alert,_,_,_)=try editor.exportOptionsAlert()
+        guard alert.buttons.count == 3,
+              let splitToggle=alert.accessoryView?.subviews.first(where:{ $0.identifier?.rawValue == "exportSplitByMarks" }) as? NSButton,
+              splitToggle.state == .on else { throw SubtitleError.invalid("Split export toggle missing or unchecked") }
+        // Batch export all 3 segments + SRT files (re-encode mode with visible subtitles).
+        let segs=editor.project.splitSegments
+        let destinations=SplitExportNaming.outputURLs(prefix:"clip",segments:segs,total:segs.count,in:outDir)
+        var progressSteps=0
+        let result=try SplitVideoExporter().run(project:editor.project,segments:segs,destinations:destinations,mode:.reencode(.sdr),subtitleFiles:true) { _,_,_ in progressSteps += 1 }
+        guard result.videos.count == 3, progressSteps > 0 else { throw SubtitleError.invalid("Unexpected split export count: \(result.videos.count)") }
+        let expectedDurations=[1.1,0.9,Double(editor.project.duration-2000)/1000]
+        for (url,expected) in zip(result.videos,expectedDurations) {
+            let asset=AVURLAsset(url:url)
+            let secs=CMTimeGetSeconds(asset.duration)
+            guard abs(secs-expected) < 0.12, !asset.tracks(withMediaType:.video).isEmpty else {
+                throw SubtitleError.invalid("Bad exported segment \(url.lastPathComponent): \(secs)s vs \(expected)s")
+            }
+        }
+        guard result.subtitles.count == 6 else { throw SubtitleError.invalid("Expected 6 SRT files, got \(result.subtitles.count)") }
+        let part2FR=try SRT.parse(String(contentsOf:outDir.appendingPathComponent("clip-02.fr.srt"),encoding:.utf8),language:.fr)
+        guard part2FR.map(\.text) == ["Bonjour","Au revoir"], part2FR[0].start == 0, part2FR[0].end == 400, part2FR[1].start == 400 else {
+            throw SubtitleError.invalid("Unexpected segment 2 SRT timing: \(part2FR)")
+        }
+        // Fast lossless passthrough split (no visible subtitles): total size stays near the source, no 1.5x bloat.
+        var plain=try Project().replacingClips([VideoClip(path:source.path,duration:try MediaProbe(source.path).duration)])
+        plain=try plain.addingSplitMark(at:plain.duration/2)
+        guard plain.canLosslessSplit else { throw SubtitleError.invalid("Plain video must support lossless split") }
+        let losslessSegs=plain.splitSegments
+        let losslessDir=outDir.appendingPathComponent("lossless")
+        try FileManager.default.createDirectory(at:losslessDir,withIntermediateDirectories:true)
+        let losslessURLs=SplitExportNaming.outputURLs(prefix:"fast",segments:losslessSegs,total:losslessSegs.count,in:losslessDir)
+        let losslessResult=try SplitVideoExporter().run(project:plain,segments:losslessSegs,destinations:losslessURLs,mode:.lossless,subtitleFiles:false) { _,_,_ in }
+        guard losslessResult.videos.count == 2 else { throw SubtitleError.invalid("Lossless split did not export 2 files") }
+        let sourceSize=(try source.resourceValues(forKeys:[.fileSizeKey]).fileSize) ?? 0
+        let totalLosslessSize=try losslessResult.videos.reduce(0) { $0 + ((try $1.resourceValues(forKeys:[.fileSizeKey]).fileSize) ?? 0) }
+        guard sourceSize > 0, Double(totalLosslessSize) <= Double(sourceSize) * 1.25 else {
+            throw SubtitleError.invalid("Lossless split bloated size: \(totalLosslessSize) vs source \(sourceSize)")
+        }
+        for url in losslessResult.videos {
+            let asset=AVURLAsset(url:url)
+            guard CMTimeGetSeconds(asset.duration) > 0.5, !asset.tracks(withMediaType:.video).isEmpty else {
+                throw SubtitleError.invalid("Invalid lossless output: \(url.lastPathComponent)")
+            }
+        }
+        print("SPLIT_EXPORT_SMOKE_OK \(result.videos.map(\.lastPathComponent)) \(result.subtitles.count) SRTs · lossless \(totalLosslessSize)B / src \(sourceSize)B")
+        exit(0)
+    } catch { fputs("\(error)\n",stderr); exit(1) }
 } else if CommandLine.arguments.count >= 4,CommandLine.arguments[1] == "--smoke-export-srt" {
     // --smoke-export-srt video out.mp4: export option row, then video + one SRT per language read back.
     _=NSApplication.shared

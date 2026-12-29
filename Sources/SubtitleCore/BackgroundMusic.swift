@@ -31,6 +31,7 @@ extension Project {
     public func syncingAudioOnlyDuration() -> Project {
         guard videoPath.isEmpty,allClips.isEmpty else { return self }
         var next=self; next.duration=music.map { $0.start+$0.duration }.max() ?? 0
+        next.clampSplitMarks()
         guard next.duration < duration else { return next }
         next.cues=cues.compactMap { cue in
             guard cue.start<next.duration else { return nil }

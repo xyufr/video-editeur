@@ -1003,3 +1003,24 @@ Release 构建通过，65/65 核心检查通过；包含译文占位符一致性
 
 - 将右侧属性面板中的「时间 · 秒（开始 / 结束）」分区移至最底部（位于「位置 · %」及样式提示文案之后），保留中英文标签宽度约束与输入/撤销行为。
 - `./scripts/build-app.sh` 构建并签名 `dist/VideoEditeur.app`，`--check-startup` 通过。本次仅调整属性面板顺序，未重新执行导出测试或覆盖桌面副本。
+
+## 2026-12-29 · 视频分割导出（分割线、批量导出与快捷键）
+
+- 核心模型与分段切片（`Sources/SubtitleCore/SplitExport.swift`、`Project.swift`、`VideoEditing.swift`、`VideoLayers.swift`、`BackgroundMusic.swift`）：为 `Project` 新增兼容可选字段 `splitMarks: [Int64]?`，实现分割线增删改查、等分/固定时长/片段边界批量添加、视频裁短时自动裁剪越界分割线、`Project.sliced(from:to:)` 完整切片（保留主轨/叠化处理/附加视频轨道/分屏末帧保持/变速与变速曲线/背景音乐/字幕与文字轨道/封面/播放速度）及分段命名与重名避让。
+- 时间轴、导出界面与快捷键（`Sources/VideoEditeur/Views.swift`、`SplitExportEditor.swift`、`EditorController.swift`、`ClipEditor.swift`、`PanelChrome.swift`、`main.swift`）：时间轴绘制橙色虚线分割线、标尺拖动柄和分段序号，支持双击标尺添加、拖动实时预览、`Esc` 取消、右键菜单；新增时间轴「添加分割线」「分段导出」图标按钮与「文件 / 视频剪辑」菜单项；支持 `⇧⌘B` 添加分割线、`⇧⌘E` 分段导出、`⌘[` / `⌘]` 跳转、选中后 `←`/`→`（`Shift` 加大步长）微调、`Delete` 删除，以及全流程 `⌘Z` 撤销与 `⇧⌘Z` 重做（连续拖动与按住方向键均合为一步撤销）；导出对话框在存在分割线时默认提供「按分割线分段导出」，分段导出支持多段勾选、前缀预览、同名冲突处理、可选逐段 SRT、总进度显示与中途取消。
+- 验证：
+  - `./scripts/check.sh` 165 项全部通过（含新增 4 组分割线增删移/批量/越界裁剪、工程 JSON 往返、多轨/叠化/变速/字幕/音乐/封面切片及命名避让检查）。
+  - 校验新增中文文案在 `Localization.swift` 中英文映射缺失数为 0。
+  - `./scripts/build-app.sh` 构建并 ad-hoc 签名 `dist/VideoEditeur.app` 通过。
+  - 运行 `--check-startup`、`--smoke-split-export`、`--smoke-export-srt` 全部通过（覆盖添加/移动/方向键微调/删除分割线与逐步撤销/重做、导出对话框分段选项，以及临时 3 秒 640×360 H.264/AAC 测试视频一次导出 3 个 MP4 与 6 个偏移 SRT，并用 `ffprobe` 核对三段输出时长与编码流）。
+- 限制：本次未执行 HDR/4K 分段导出，也未进行真实桌面 GUI 鼠标拖动与模态弹窗人工视觉回归，未覆盖桌面副本。
+
+## 2026-12-29 · 分段导出新增「快速无损分割（直通不重编码）」模式
+
+- 核心判定（`Sources/SubtitleCore/SplitExport.swift`）：新增 `PassthroughSlice`、`Project.passthroughSlice`、`canLosslessSplit` 及 `losslessSplitUnavailableReason`，允许单源未改动画面的工程（含单文件连续切分片段；隐藏字幕行后也可无损导出）走直通模式，含可见字幕/特效/LUT/去字/变速/音乐/多轨/静音/封面时自动给出明确不可用原因。
+- 无损导出实现与界面（`Sources/VideoEditeur/SplitExportEditor.swift`、`Localization.swift`）：`SplitVideoExporter` 支持 `SplitExportMode.lossless`（基于 `AVAssetExportSession` + `AVAssetExportPresetPassthrough`，支持总进度、临时文件原子提交与中途取消）；分段导出对话框新增「导出方式」选择，满足条件时默认选中「快速无损分割（不重编码，体积不变）」并置灰编码格式下拉框。
+- 验证：
+  - `./scripts/check.sh` 166 项全部通过（新增无损资格判定与各类编辑拦截测试），新增中英文文案缺失数为 0。
+  - `./scripts/build-app.sh` 构建并 ad-hoc 签名 `dist/VideoEditeur.app` 通过。
+  - 使用 10 秒 1280×720 24fps H.264/AAC（GOP=48，3.58 MB）测试视频运行 `--smoke-split-export` 通过：中点（5.0s，位于关键帧之间）无损分割输出 `fast-01.mp4`（1.7 MB，5.000s）和 `fast-02.mp4`（2.0 MB，5.000s），总计 3.92 MB（接近原片，而同期重编码 3 段总计 4.66 MB），`ffprobe` 核对编解码器与时长正常。
+- 限制：未测试非 MP4 封装（如 ProRes/PCM `.mov`）的直通回退提示，也未在正在运行的桌面窗口中手动点选弹窗验证；未关闭用户已打开的旧进程，请退出后重新打开 `dist/VideoEditeur.app` 使用新版。

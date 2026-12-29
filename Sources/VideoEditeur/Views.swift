@@ -614,6 +614,29 @@ final class TimelineView: NSView {
     var addCue: ((Language,UUID?,Int64)->Void)?
     /// Language row (language set) or text track (id set), then 0 for the lock or 1 for the eye.
     var toggleSubtitleTrackControl: ((Language?,UUID?,Int)->Void)?
+    var selectedSplitMark: Int64? { didSet { if selectedSplitMark != oldValue { needsDisplay=true } } }
+    var selectSplitMark: ((Int64?)->Void)?
+    var moveSplitMark: ((Int64,Int64)->Void)?
+    var addSplitMark: ((Int64)->Void)?
+    var removeSplitMark: ((Int64)->Void)?
+    var clearSplitMarks: (()->Void)?
+    var openBatchSplitMarks: (()->Void)?
+    var openSplitExport: (()->Void)?
+    private var splitMarkDrag: (original: Int64, current: Int64, originX: CGFloat, moved: Bool)?
+    private var displayedSplitMarks: [Int64] {
+        guard let drag=splitMarkDrag else { return project.splitPoints }
+        return project.splitPoints.map { $0 == drag.original ? drag.current : $0 }.sorted()
+    }
+    func splitMark(at point: CGPoint, allowBody: Bool = false) -> Int64? {
+        guard editingEnabled,point.x>=leading-8,!project.splitPoints.isEmpty else { return nil }
+        let tolerance: CGFloat
+        if point.y <= 36 { tolerance = 8.5 }
+        else if allowBody { tolerance = 5 }
+        else { return nil }
+        return project.splitPoints
+            .filter { abs(x($0)-point.x) <= tolerance }
+            .min { abs(x($0)-point.x) < abs(x($1)-point.x) }
+    }
     private var layerButtons: [UUID:[NSButton]]=[:]
     private var subtitleButtons: [String:[NSButton]]=[:]
     private var trackButtons: [NSButton]=[]
@@ -700,10 +723,47 @@ final class TimelineView: NSView {
         updatePlayheadPosition()
     }
     override func cancelOperation(_ sender: Any?) {
+        if splitMarkDrag != nil { splitMarkDrag=nil; needsDisplay=true; return }
         if bodyDrag != nil { bodyDrag=nil; pendingTransfer=nil; transferGhost=nil; needsDisplay=true }
     }
     override func menu(for event: NSEvent) -> NSMenu? {
-        guard editingEnabled,let id=trackID(at:convert(event.locationInWindow,from:nil).y),
+        guard editingEnabled else { return nil }
+        let p=convert(event.locationInWindow,from:nil)
+        if let mark=splitMark(at:p,allowBody:true) {
+            selectedSplitMark=mark; selectSplitMark?(mark)
+            let menu=NSMenu(); menu.autoenablesItems=false
+            let jump=NSMenuItem(title:L("跳转到此分割线"),action:#selector(splitMarkMenuAction(_:)),keyEquivalent:"")
+            jump.target=self; jump.tag=0; jump.representedObject=NSNumber(value:mark); menu.addItem(jump)
+            let remove=NSMenuItem(title:L("删除此分割线"),action:#selector(splitMarkMenuAction(_:)),keyEquivalent:"")
+            remove.target=self; remove.tag=1; remove.representedObject=NSNumber(value:mark); menu.addItem(remove)
+            menu.addItem(.separator())
+            let batch=NSMenuItem(title:L("批量添加分割线…"),action:#selector(splitMarkMenuAction(_:)),keyEquivalent:"")
+            batch.target=self; batch.tag=3; menu.addItem(batch)
+            let clear=NSMenuItem(title:L("清除全部分割线"),action:#selector(splitMarkMenuAction(_:)),keyEquivalent:"")
+            clear.target=self; clear.tag=4; menu.addItem(clear)
+            menu.addItem(.separator())
+            let export=NSMenuItem(title:L("分段导出…"),action:#selector(splitMarkMenuAction(_:)),keyEquivalent:"")
+            export.target=self; export.tag=5; export.isEnabled = !project.allClips.isEmpty; menu.addItem(export)
+            return menu
+        }
+        if p.y <= 34,p.x >= leading,!project.allClips.isEmpty,project.duration > 1 {
+            let time=ms(p.x)
+            let menu=NSMenu(); menu.autoenablesItems=false
+            let add=NSMenuItem(title:L("在此处添加分割线"),action:#selector(splitMarkMenuAction(_:)),keyEquivalent:"")
+            add.target=self; add.tag=2; add.representedObject=NSNumber(value:time)
+            add.isEnabled = time > 0 && time < project.duration; menu.addItem(add)
+            let batch=NSMenuItem(title:L("批量添加分割线…"),action:#selector(splitMarkMenuAction(_:)),keyEquivalent:"")
+            batch.target=self; batch.tag=3; menu.addItem(batch)
+            if project.hasSplitMarks {
+                let clear=NSMenuItem(title:L("清除全部分割线"),action:#selector(splitMarkMenuAction(_:)),keyEquivalent:"")
+                clear.target=self; clear.tag=4; menu.addItem(clear)
+            }
+            menu.addItem(.separator())
+            let export=NSMenuItem(title:L("分段导出…"),action:#selector(splitMarkMenuAction(_:)),keyEquivalent:"")
+            export.target=self; export.tag=5; menu.addItem(export)
+            return menu
+        }
+        guard let id=trackID(at:p.y),
               let index=project.layerTracks.firstIndex(where:{$0[0].trackIdentifier == id}) else { return nil }
         let menu=NSMenu(); menu.autoenablesItems=false
         for (action,title) in [L("删除轨道"),L("上移轨道"),L("下移轨道")].enumerated() {
@@ -717,6 +777,18 @@ final class TimelineView: NSView {
             menu.addItem(item)
         }
         return menu
+    }
+    @objc private func splitMarkMenuAction(_ sender: NSMenuItem) {
+        let time=(sender.representedObject as? NSNumber)?.int64Value
+        switch sender.tag {
+        case 0: if let time { seek?(time) }
+        case 1: if let time { removeSplitMark?(time) }
+        case 2: if let time { addSplitMark?(time) }
+        case 3: openBatchSplitMarks?()
+        case 4: clearSplitMarks?()
+        case 5: openSplitExport?()
+        default: break
+        }
     }
     @objc private func videoTrackMenuAction(_ sender: NSMenuItem) {
         guard let raw=sender.representedObject as? String,let id=UUID(uuidString:raw) else { return }
@@ -799,6 +871,9 @@ final class TimelineView: NSView {
         if let r=selectedCueRect {
             addCursorRect(CGRect(x:r.minX-5,y:r.minY-2,width:10,height:r.height+4),cursor:.resizeLeftRight)
             addCursorRect(CGRect(x:r.maxX-5,y:r.minY-2,width:10,height:r.height+4),cursor:.resizeLeftRight)
+        }
+        for mark in project.splitPoints {
+            addCursorRect(CGRect(x:x(mark)-8,y:10,width:16,height:26),cursor:.resizeLeftRight)
         }
     }
     private static let truncatingParagraph: NSParagraphStyle = {
@@ -1077,6 +1152,56 @@ final class TimelineView: NSView {
             CGRect(x:px-2,y:mainVideoY-6,width:4,height:videoHeight+12).fill()
             CGRect(x:px-6,y:mainVideoY-6,width:12,height:4).fill()
         }
+        let splitMarks=displayedSplitMarks
+        if !splitMarks.isEmpty,project.duration > 0 {
+            let orange=NSColor.systemOrange
+            let boundaries=[0]+splitMarks+[project.duration]
+            if dirtyRect.minY < 34 {
+                let badgeAttrs: [NSAttributedString.Key:Any]=[.font:NSFont.monospacedDigitSystemFont(ofSize:9.5,weight:.semibold),.foregroundColor:orange.withAlphaComponent(0.9)]
+                for (i,pair) in zip(boundaries,boundaries.dropFirst()).enumerated() {
+                    let leftX=x(pair.0), rightX=x(pair.1), width=rightX-leftX
+                    guard width >= 38, rightX >= dirtyRect.minX, leftX <= dirtyRect.maxX else { continue }
+                    let labelStr="#\(i+1)" as NSString
+                    let size=labelStr.size(withAttributes:badgeAttrs)
+                    labelStr.draw(at:NSPoint(x:leftX+(width-size.width)/2,y:20),withAttributes:badgeAttrs)
+                }
+            }
+            for mark in splitMarks {
+                let px=x(mark)
+                guard px >= dirtyRect.minX-80 && px <= dirtyRect.maxX+80 else { continue }
+                let dragging = splitMarkDrag?.current == mark
+                let isSelected = dragging || (splitMarkDrag == nil && selectedSplitMark == mark)
+                let line=NSBezierPath()
+                line.lineWidth=isSelected ? 2 : 1.5
+                line.setLineDash([5,4],count:2,phase:0)
+                line.move(to:NSPoint(x:px,y:28))
+                line.line(to:NSPoint(x:px,y:bounds.height))
+                (isSelected ? orange : orange.withAlphaComponent(0.88)).setStroke()
+                line.stroke()
+                let tag=NSBezierPath()
+                tag.move(to:NSPoint(x:px-5.5,y:14))
+                tag.line(to:NSPoint(x:px+5.5,y:14))
+                tag.line(to:NSPoint(x:px+5.5,y:23))
+                tag.line(to:NSPoint(x:px,y:29))
+                tag.line(to:NSPoint(x:px-5.5,y:23))
+                tag.close()
+                orange.setFill(); tag.fill()
+                if isSelected {
+                    NSColor.white.setStroke(); tag.lineWidth=1.4; tag.stroke()
+                }
+                NSColor.black.withAlphaComponent(0.45).setFill()
+                CGRect(x:px-0.5,y:16.5,width:1,height:6).fill()
+                if dragging {
+                    let stamp=String(SRT.timestamp(mark).replacingOccurrences(of:",",with:".").prefix(10))
+                    let attrs: [NSAttributedString.Key:Any]=[.font:mono10,.foregroundColor:NSColor.white]
+                    let size=(stamp as NSString).size(withAttributes:attrs)
+                    let pillX=min(bounds.width-size.width-14,px+9)
+                    let pill=CGRect(x:max(leading,pillX),y:3,width:size.width+10,height:16)
+                    orange.setFill(); NSBezierPath(roundedRect:pill,xRadius:4,yRadius:4).fill()
+                    (stamp as NSString).draw(at:NSPoint(x:pill.minX+5,y:pill.minY+2),withAttributes:attrs)
+                }
+            }
+        }
         if fileDropHighlighted {
             accent.withAlphaComponent(0.12).setFill(); visibleRect.fill()
             accent.setStroke(); let border=NSBezierPath(roundedRect:visibleRect.insetBy(dx:2,dy:2),xRadius:6,yRadius:6); border.lineWidth=2; border.stroke()
@@ -1117,6 +1242,14 @@ final class TimelineView: NSView {
         let p=convert(event.locationInWindow,from:nil)
         guard editingEnabled else { return }
         window?.makeFirstResponder(self)
+        if let mark=splitMark(at:p,allowBody:false) {
+            selectedSplitMark=mark; selectSplitMark?(mark)
+            if event.clickCount == 2 { seek?(mark); return }
+            splitMarkDrag=(mark,mark,p.x,false); needsDisplay=true; return
+        }
+        if event.clickCount == 2,p.y <= 32,p.x >= leading,!project.allClips.isEmpty,project.duration > 1 {
+            addSplitMark?(ms(p.x)); return
+        }
         if let music=project.music.first(where:{ musicRect($0).contains(p) || (p.x<leading && (musicRect($0).minY...musicRect($0).maxY).contains(p.y)) }) {
             if p.x>=leading { seek?(ms(p.x)) }; selectMusic?(music.id); selectedMusic=music.id
             if event.clickCount == 2 { editMusic?(); return }
@@ -1148,11 +1281,24 @@ final class TimelineView: NSView {
             if !project.isLocked(cue) { drag=(cue,p.x,p.x-r.minX < edge ? -1 : (r.maxX-p.x < edge ? 1 : 0)) }
         } else if event.clickCount == 2,p.x>=leading,let row=subtitleRow(at:p.y) {
             addCue?(row.language,row.trackID,ms(p.x))
+        } else if let mark=splitMark(at:p,allowBody:true) {
+            selectedSplitMark=mark; selectSplitMark?(mark)
+            if event.clickCount == 2 { seek?(mark); return }
+            splitMarkDrag=(mark,mark,p.x,false); needsDisplay=true
         } else { seek?(ms(p.x)); if p.y>32 { onDeselect?() } }
     }
     override func mouseDragged(with event: NSEvent) {
         guard editingEnabled else { return }
         let p=convert(event.locationInWindow,from:nil)
+        if let drag=splitMarkDrag {
+            let moved=drag.moved || abs(p.x-drag.originX)>2
+            guard moved else { return }
+            let raw=drag.original+Int64((p.x-drag.originX)/pointsPerSecond*1000)
+            let clamped=max(1,min(max(1,project.duration-1),raw))
+            splitMarkDrag=(drag.original,clamped,drag.originX,true)
+            seek?(clamped)
+            needsDisplay=true; autoscroll(with:event); return
+        }
         if let g=bodyDrag {
             guard bodyHasDragged || hypot(p.x-g.origin,p.y-g.originY)>2 else { return }; bodyHasDragged=true
             let destination:VideoTrackDestination
@@ -1209,6 +1355,11 @@ final class TimelineView: NSView {
         project.cues[index]=cue; needsDisplay=true
     }
     override func mouseUp(with event: NSEvent) {
+        if let drag=splitMarkDrag {
+            splitMarkDrag=nil
+            if drag.moved && drag.current != drag.original { moveSplitMark?(drag.original,drag.current) }
+            needsDisplay=true; window?.invalidateCursorRects(for:self); return
+        }
         if let g=bodyDrag {
             guard bodyHasDragged else { bodyDrag=nil; return }
             mouseDragged(with:event)
@@ -1240,6 +1391,43 @@ func timelineCutIcon(_ mode: Int) -> NSImage {
             if (mode == 1 && isLeft) || (mode == 2 && !isLeft) { path.setLineDash([1.5,1.5],count:2,phase:0) }
             path.stroke()
         }
+        return true
+    }
+    image.isTemplate=true; return image
+}
+
+/// Dashed split line with top marker diamond and a small plus sign.
+func timelineSplitMarkIcon() -> NSImage {
+    let image=NSImage(size:NSSize(width:20,height:18),flipped:false) { _ in
+        NSColor.labelColor.setStroke(); NSColor.labelColor.setFill()
+        let line=NSBezierPath(); line.lineWidth=1.5
+        line.setLineDash([2.5,2],count:2,phase:0)
+        line.move(to:NSPoint(x:7,y:2)); line.line(to:NSPoint(x:7,y:12)); line.stroke()
+        let diamond=NSBezierPath()
+        diamond.move(to:NSPoint(x:7,y:16.5)); diamond.line(to:NSPoint(x:10.5,y:13.5))
+        diamond.line(to:NSPoint(x:7,y:10.5)); diamond.line(to:NSPoint(x:3.5,y:13.5)); diamond.close()
+        diamond.fill()
+        let plus=NSBezierPath(); plus.lineWidth=1.5
+        plus.move(to:NSPoint(x:14.5,y:5)); plus.line(to:NSPoint(x:14.5,y:11))
+        plus.move(to:NSPoint(x:11.5,y:8)); plus.line(to:NSPoint(x:17.5,y:8))
+        plus.stroke()
+        return true
+    }
+    image.isTemplate=true; return image
+}
+
+/// Two split video frames with an export arrow, representing batch split export.
+func timelineSplitExportIcon() -> NSImage {
+    let image=NSImage(size:NSSize(width:20,height:18),flipped:false) { _ in
+        NSColor.labelColor.setStroke()
+        let left=NSBezierPath(roundedRect:NSRect(x:2,y:2.5,width:6.5,height:9),xRadius:1.5,yRadius:1.5)
+        left.lineWidth=1.4; left.stroke()
+        let right=NSBezierPath(roundedRect:NSRect(x:11.5,y:2.5,width:6.5,height:9),xRadius:1.5,yRadius:1.5)
+        right.lineWidth=1.4; right.stroke()
+        let arrow=NSBezierPath(); arrow.lineWidth=1.5; arrow.lineCapStyle = .round; arrow.lineJoinStyle = .round
+        arrow.move(to:NSPoint(x:10,y:9.5)); arrow.line(to:NSPoint(x:10,y:16))
+        arrow.move(to:NSPoint(x:7,y:13.2)); arrow.line(to:NSPoint(x:10,y:16.2)); arrow.line(to:NSPoint(x:13,y:13.2))
+        arrow.stroke()
         return true
     }
     image.isTemplate=true; return image
