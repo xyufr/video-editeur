@@ -47,7 +47,7 @@ Workspace action buttons show icons only. Hover over an icon to see its name or 
 5. Select a subtitle track and click **Add** to insert a cue of up to two seconds at the playhead. Use the trash button to delete the selected cue. Undo and redo are available with `⌘Z` and `⇧⌘Z`.
 6. Use the **eye** button on each subtitle language row of the timeline to show or hide that language: either one, both, or neither. The preview and export follow this choice, and hidden rows stay dimmed on the timeline; switching the left panel category does not change it. The timeline and properties follow the current subtitle during playback or seeking, but preview selection outlines are hidden while playing. Editing text or time values pauses playback. Style changes apply to every cue on the same language track and clear its individual style overrides; text and timing changes affect only the selected cue.
 7. The app starts with a blank project. The **Save** button and menu item are disabled until you add content or open an existing project. Click **Open Project** in the toolbar (`⇧⌘O`) to choose a saved `.frzh` file. Closing the window or quitting prompts to Save, Don’t Save, or Cancel when there are unsaved changes. Cancelling the save dialog also cancels quitting. Autosave writes only a recovery copy and does not overwrite the explicitly saved project; use Open Project to open saved `.frzh` files or `~/Library/Application Support/VideoEditeur/Recovery.frzh` manually. Missing video or music files can be relocated.
-8. **Export** creates an MP4 with visible subtitles, text, and styles burned in. Editing is disabled during export. The destination is replaced only after success; cancellation preserves an existing destination file.
+8. **Export** creates an MP4 with visible subtitles, text, and styles burned in. When timeline split lines exist, **Export split videos by split lines** is checked by default so you can export multiple MP4s in one batch (using **Fast Lossless Split** with no re-encoding when the video has no edits that require re-encoding, or **Re-encode** to burn in subtitles and effects). Editing is disabled during export. The destination is replaced only after success; cancellation preserves an existing destination file.
 
 Default French subtitles use Avenir Next Condensed at size 70, with white text and a black outline above the Chinese line. Chinese uses Arial at size 60, with black text on yellow. Both subtitle languages default to 98% text-box width. Existing projects retain their saved styles. Font sizes are relative to a 1080-pixel frame height. Positions are relative to the visible video area, with Y increasing from bottom to top. Preview and export share text layout and rendering code.
 
@@ -321,6 +321,26 @@ AI cannot export, transcribe speech into subtitles (it can start reading subtitl
 
 Subtitle translation and AI editing use one AI account: Claude or Codex, through that tool's own command-line sign-in. **AI → AI Account…** (also in the app menu) lets you choose Claude or Codex and shows whether it is signed in, with the account. The dialog also edits that tool's command-line path and, for Claude, the Claude model; **Done** saves them and makes the choice the AI for both. **Sign In** opens Terminal running `claude auth login` or `codex login`; finish authorizing in the browser, and the status bar reports when it has gone through. Choosing one does not sign the other tool out, so Claude Code or Codex used outside the app keep working. Errors caused by an expired or missing sign-in (for example "OAuth session expired") show a **Sign in** button directly. The app never reads or stores passwords or tokens; when the model fails, its log folder under `~/Library/Application Support/VideoEditeur/ai-edit/` is kept so the path in the error opens.
 
+## Keyboard shortcuts
+
+Shortcuts never hijack text fields or modal dialogs:
+
+| Action | Shortcut |
+| --- | --- |
+| New / Import Video / Open Project / Save | `⌘N` / `⌘O` / `⇧⌘O` / `⌘S` |
+| Undo / Redo | `⌘Z` / `⇧⌘Z` |
+| Play / Pause | `Space` |
+| Add Media / Edit Clip & Effects | `⌘I` / `⌘E` |
+| Split Clip at Playhead | `⌘B` |
+| Add Split Line at Playhead / Split Export… | `⇧⌘B` / `⇧⌘E` |
+| Jump to Previous / Next Split Line | `⌘[` / `⌘]` |
+| Nudge Selected Subtitle (1 px / 10 px) or Split Line (0.1 s / 1 s) | `←` `→` (`↑` `↓` for subtitles), add `Shift` for larger step |
+| Delete Selected Subtitle, Clip, Music, or Split Line | `Delete` or `Fn+Delete` |
+| Cancel Drag / Exit Erase Mode / Exit Full Screen | `Esc` |
+| Clip Speed / LUT Color Grade / Auto Cut to Beat / Highlight Reel | `⇧⌘R` / `⇧⌘L` / `⇧⌘J` / `⇧⌘H` |
+| AI Edit / Find a Moment | `⌘K` / `⌘F` |
+| Show/Hide Media / Inspector / Timeline Panel | `⌘1` / `⌘2` / `⌘3` |
+
 ## Interface language
 
 Chinese is the default regardless of the macOS language. Choose **中文 / English** under the app's interface-language menu or in settings, the interface switches at once, without restarting, and keeps open projects, undo history and playback. The choice persists.
@@ -368,6 +388,8 @@ Projects reference media without copying it. Share the source files alongside a 
 ./scripts/package-zip.sh
 # Rendering/encoding in a normal macOS session; use a valid local video
 dist/VideoEditeur.app/Contents/MacOS/VideoEditeur --smoke-export input.mp4 /tmp/output.mp4
+# Split lines (add/move/nudge/delete + undo/redo), re-encode batch MP4+SRT export, and fast lossless passthrough split
+dist/VideoEditeur.app/Contents/MacOS/VideoEditeur --smoke-split-export input.mp4 /tmp/video-editeur-split-export
 # Process cancellation, timeout, recovery, export cancellation, source protection
 dist/VideoEditeur.app/Contents/MacOS/VideoEditeur --smoke-services input.mp4 /tmp/video-editeur-service-checks
 # MCP stdio ↔ app bridge, LUT rendering, clip speed/ramps, music waveform, beat detection and auto cut, AI Vision (all media optional)
@@ -386,8 +408,8 @@ See [VALIDATION.md](VALIDATION.md) for recorded results and limitations. Real ge
 
 ## Code structure and contribution notes
 
-- `Sources/SubtitleCore`: versioned projects, subtitle/music models, clip time mapping and speed, SRT, translation merging, geometry, beat detection, LUT parsing, footage search and highlight scoring, AI/MCP tool definitions, and interface localization.
-- `Sources/VideoEditeur`: AppKit controllers, timeline, shared text rendering, custom AVVideoCompositing, H.264/AAC and 10-bit HEVC export, local tool tasks (Whisper, Codex/Claude), Apple Vision footage analysis, the MCP bridge and AI editing.
+- `Sources/SubtitleCore`: versioned projects, subtitle/music models, clip time mapping and speed, split-line slicing and lossless passthrough rules, SRT, translation merging, geometry, beat detection, LUT parsing, footage search and highlight scoring, AI/MCP tool definitions, and interface localization.
+- `Sources/VideoEditeur`: AppKit controllers, timeline, shared text rendering, custom AVVideoCompositing, H.264/AAC, 10-bit HEVC and lossless passthrough split export, local tool tasks (Whisper, Codex/Claude), Apple Vision footage analysis, the MCP bridge and AI editing.
 - `Tests/CoreChecks`: core checks independent of network access and accounts.
 
 Subtitle times use integer milliseconds and half-open intervals `[start, end)`. Stable UUIDs associate transcriptions with translations. French and Chinese tracks are edited separately. Export captures a project snapshot, applies source rotation, and rounds dimensions to even values for H.264 encoding.
