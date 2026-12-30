@@ -85,6 +85,7 @@ extension EditorController: NSMenuItemValidation {
         if item.action == #selector(undoAction) { return !busy && NSApp.modalWindow == nil && history.canUndo }
         if item.action == #selector(redoAction) { return !busy && NSApp.modalWindow == nil && history.canRedo }
         if item.action == #selector(addSplitMarkAtPlayhead) { return !busy && NSApp.modalWindow == nil && !project.allClips.isEmpty && current > 0 && current < project.duration }
+        if item.action == #selector(showTextSplitMarks) { return !busy && NSApp.modalWindow == nil && !project.allClips.isEmpty && project.duration > 1 }
         if item.action == #selector(showBatchSplitMarks) { return !busy && NSApp.modalWindow == nil && !project.allClips.isEmpty && project.duration > 1 }
         if item.action == #selector(clearAllSplitMarks) { return !busy && NSApp.modalWindow == nil && project.hasSplitMarks }
         if item.action == #selector(jumpToPreviousSplitMark) { return !busy && NSApp.modalWindow == nil && project.previousSplitMark(before: current) != nil }

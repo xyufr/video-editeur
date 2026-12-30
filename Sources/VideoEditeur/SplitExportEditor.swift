@@ -176,6 +176,10 @@ extension EditorController {
         if let addButton = bottom.subviews.first(where: { $0.identifier?.rawValue == "addSplitMark" }) as? NSButton {
             if addButton.isEnabled != canAdd { addButton.isEnabled = canAdd }
         }
+        if let textButton = bottom.subviews.first(where: { $0.identifier?.rawValue == "textSplitMarks" }) as? NSButton {
+            let canBatch = !busy && hasVideo && project.duration > 1
+            if textButton.isEnabled != canBatch { textButton.isEnabled = canBatch }
+        }
         if let exportButton = bottom.subviews.first(where: { $0.identifier?.rawValue == "splitExport" }) as? NSButton {
             let canExport = !busy && hasVideo
             if exportButton.isEnabled != canExport { exportButton.isEnabled = canExport }
@@ -336,32 +340,76 @@ extension EditorController {
         }
     }
 
+    @objc func showTextSplitMarks() {
+        _ = presentBatchSplitMarksDialog(initialMode: 0)
+    }
+
     @objc func showBatchSplitMarks() {
-        _ = presentBatchSplitMarksDialog()
+        _ = presentBatchSplitMarksDialog(initialMode: 1)
     }
 
     @discardableResult
-    func presentBatchSplitMarksDialog() -> Bool {
+    func presentBatchSplitMarksDialog(initialMode: Int = 0) -> Bool {
         guard !busy, !project.allClips.isEmpty, project.duration > 1 else { return false }
         pauseForEditing()
-        let alert = NSAlert()
-        alert.messageText = L("批量添加分割线")
-        alert.informativeText = L("按设定规则替换当前分割线，完成后可拖动微调，或按 ⌘Z 撤销。")
 
         final class FlippedBox: NSView { override var isFlipped: Bool { true } }
-        let box = FlippedBox(frame: NSRect(x: 0, y: 0, width: 420, height: 112))
+        final class SplitPointsTextView: NSTextView {
+            override func performKeyEquivalent(with event: NSEvent) -> Bool {
+                let flags = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
+                if flags == .command, let key = event.charactersIgnoringModifiers?.lowercased() {
+                    switch key {
+                    case "z":
+                        undoManager?.undo()
+                        return true
+                    case "a":
+                        selectAll(nil)
+                        return true
+                    case "c":
+                        copy(nil)
+                        return true
+                    case "v":
+                        paste(nil)
+                        return true
+                    case "x":
+                        cut(nil)
+                        return true
+                    default:
+                        break
+                    }
+                } else if flags == [.command, .shift], event.charactersIgnoringModifiers?.lowercased() == "z" {
+                    undoManager?.redo()
+                    return true
+                }
+                return super.performKeyEquivalent(with: event)
+            }
+        }
+        final class TextChangeDelegate: NSObject, NSTextViewDelegate {
+            var onChange: (() -> Void)?
+            func textDidChange(_ notification: Notification) { onChange?() }
+        }
+
+        let alert = NSAlert()
+        alert.messageText = L("添加分割线")
+        alert.informativeText = L("支持输入多行切点时间，或按等分、固定时长、片段边界批量添加；完成后可拖动微调，或按 ⌘Z 撤销。")
+
+        let box = FlippedBox(frame: NSRect(x: 0, y: 0, width: 450, height: 264))
         let modeLabel = label(L("分割方式"), size: 12)
         modeLabel.frame = NSRect(x: 0, y: 4, width: 110, height: 24)
         box.addSubview(modeLabel)
 
-        let mode = ActionPopUp(frame: NSRect(x: 116, y: 2, width: 304, height: 28), items: [
+        let mode = ActionPopUp(frame: NSRect(x: 116, y: 2, width: 334, height: 28), items: [
+            L("输入多行切点时间"),
             L("等分为 N 段"),
             L("按固定时长分段（秒）"),
             L("按主视频片段边界添加（{0} 段）", [String(project.clips.count)])
         ]) {}
-        mode.menu?.items[2].isEnabled = project.clips.count > 1
+        mode.autoenablesItems = false
+        mode.menu?.items[3].isEnabled = project.clips.count > 1
+        mode.selectItem(at: min(3, max(0, initialMode)))
         box.addSubview(mode)
 
+        // Single-value input (for even parts / fixed interval).
         let valueLabel = label(L("分段数量"), size: 12)
         valueLabel.frame = NSRect(x: 0, y: 44, width: 110, height: 24)
         box.addSubview(valueLabel)
@@ -371,61 +419,159 @@ extension EditorController {
         valueField.font = .monospacedDigitSystemFont(ofSize: 12, weight: .regular)
         box.addSubview(valueField)
 
+        // Multi-line timestamp editor.
+        let textHint = label(L("每行一个切点（支持 HH:MM:SS、MM:SS 或秒数，例如 00:04:40）· 回车换行，⌘↩ 确认"), size: 11, color: muted)
+        textHint.frame = NSRect(x: 0, y: 40, width: 450, height: 28)
+        textHint.maximumNumberOfLines = 2
+        textHint.lineBreakMode = .byWordWrapping
+        box.addSubview(textHint)
+
+        let textScroll = NSScrollView(frame: NSRect(x: 0, y: 72, width: 450, height: 132))
+        textScroll.hasVerticalScroller = true
+        textScroll.borderType = .bezelBorder
+        let textView = SplitPointsTextView(frame: NSRect(x: 0, y: 0, width: 434, height: 130))
+        textView.minSize = NSSize(width: 0, height: 130)
+        textView.maxSize = NSSize(width: CGFloat.greatestFiniteMagnitude, height: CGFloat.greatestFiniteMagnitude)
+        textView.isVerticallyResizable = true
+        textView.isHorizontallyResizable = false
+        textView.autoresizingMask = [.width]
+        textView.textContainer?.widthTracksTextView = true
+        textView.textContainerInset = NSSize(width: 8, height: 6)
+        textView.font = .monospacedDigitSystemFont(ofSize: 13, weight: .regular)
+        textView.isRichText = false
+        textView.allowsUndo = true
+        textView.isAutomaticQuoteSubstitutionEnabled = false
+        textView.isAutomaticDashSubstitutionEnabled = false
+        textView.isAutomaticSpellingCorrectionEnabled = false
+        if project.hasSplitMarks {
+            textView.string = project.splitPoints.map { SplitTimeParser.format($0) }.joined(separator: "\n")
+        }
+        textScroll.documentView = textView
+        box.addSubview(textScroll)
+
+        let mergeCheckbox = NSButton(checkboxWithTitle: L("保留现有分割线（合并添加）"), target: nil, action: nil)
+        mergeCheckbox.frame = NSRect(x: 0, y: 210, width: 450, height: 22)
+        mergeCheckbox.state = .off
+        mergeCheckbox.isHidden = !project.hasSplitMarks
+        box.addSubview(mergeCheckbox)
+
         let hint = label("", size: 11, color: muted)
-        hint.frame = NSRect(x: 0, y: 78, width: 420, height: 28)
+        hint.frame = NSRect(x: 0, y: 236, width: 450, height: 28)
         hint.maximumNumberOfLines = 2
         hint.lineBreakMode = .byWordWrapping
         box.addSubview(hint)
 
+        alert.accessoryView = box
+        let addButton = alert.addButton(withTitle: L("添加分割线"))
+        alert.addButton(withTitle: L("取消")).keyEquivalent = "\u{1b}"
+
         let duration = project.duration
         let clipCount = project.clips.count
-        func updateControls() {
-            switch mode.indexOfSelectedItem {
-            case 0:
-                valueLabel.isHidden = false; valueField.isHidden = false
-                valueLabel.stringValue = L("分段数量")
-                if Int(valueField.stringValue.trimmingCharacters(in: .whitespaces)) == nil {
-                    valueField.stringValue = duration >= 30_000 ? "3" : "2"
-                }
-                hint.stringValue = L("当前视频总时长 {0} · 将均匀放置 N - 1 条分割线", [Self.formatSplitTime(duration)])
-            case 1:
-                valueLabel.isHidden = false; valueField.isHidden = false
-                valueLabel.stringValue = L("每段时长（秒）")
-                let defaultSeconds = max(1, min(30, Int(duration / 2000)))
-                valueField.stringValue = String(defaultSeconds)
-                hint.stringValue = L("当前视频总时长 {0} · 最后一段保留剩余时长", [Self.formatSplitTime(duration)])
-            default:
-                valueLabel.isHidden = true; valueField.isHidden = true
-                hint.stringValue = L("在主视频轨道的 {0} 个片段之间自动放置 {1} 条分割线", [String(clipCount), String(max(0, clipCount - 1))])
+        let snapshot = project
+
+        func updateTextPreview() {
+            let raw = textView.string
+            if raw.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                hint.textColor = muted
+                hint.stringValue = L("视频总时长 {0} · 示例：00:04:40 / 00:09:06 / 00:13:32", [SplitTimeParser.format(duration)])
+                return
             }
+            do {
+                let preview = try snapshot.settingSplitMarks(fromText: raw, mergeExisting: mergeCheckbox.state == .on)
+                hint.textColor = accent
+                hint.stringValue = L("已识别 {0} 个切点 → 将导出 {1} 段（总时长 {2}）", [
+                    String(preview.splitPoints.count),
+                    String(preview.splitSegments.count),
+                    SplitTimeParser.format(duration)
+                ])
+            } catch {
+                hint.textColor = .systemRed
+                hint.stringValue = error.localizedDescription
+            }
+        }
+
+        let mergeTarget = ActionButton("", action: { updateTextPreview() })
+        mergeCheckbox.target = mergeTarget
+        mergeCheckbox.action = #selector(ActionButton.invoke)
+
+        let textDelegate = TextChangeDelegate()
+        textDelegate.onChange = updateTextPreview
+        textView.delegate = textDelegate
+
+        func updateControls() {
+            let isText = mode.indexOfSelectedItem == 0
+            textHint.isHidden = !isText
+            textScroll.isHidden = !isText
+            mergeCheckbox.isHidden = !(isText && snapshot.hasSplitMarks)
+            hint.textColor = muted
+            if isText {
+                // Keep plain Return for inserting new lines; use ⌘Return to confirm.
+                addButton.keyEquivalent = "\r"
+                addButton.keyEquivalentModifierMask = [.command]
+                valueLabel.isHidden = true; valueField.isHidden = true
+                let hintY: CGFloat = snapshot.hasSplitMarks ? 236 : 210
+                hint.frame = NSRect(x: 0, y: hintY, width: 450, height: 28)
+                box.setFrameSize(NSSize(width: 450, height: hintY + 30))
+                updateTextPreview()
+            } else {
+                addButton.keyEquivalent = "\r"
+                addButton.keyEquivalentModifierMask = []
+                hint.frame = NSRect(x: 0, y: 78, width: 450, height: 28)
+                box.setFrameSize(NSSize(width: 450, height: 112))
+                switch mode.indexOfSelectedItem {
+                case 1:
+                    valueLabel.isHidden = false; valueField.isHidden = false
+                    valueLabel.stringValue = L("分段数量")
+                    if Int(valueField.stringValue.trimmingCharacters(in: .whitespaces)) == nil {
+                        valueField.stringValue = duration >= 30_000 ? "3" : "2"
+                    }
+                    hint.stringValue = L("当前视频总时长 {0} · 将均匀放置 N - 1 条分割线", [Self.formatSplitTime(duration)])
+                case 2:
+                    valueLabel.isHidden = false; valueField.isHidden = false
+                    valueLabel.stringValue = L("每段时长（秒）")
+                    let defaultSeconds = max(1, min(30, Int(duration / 2000)))
+                    valueField.stringValue = String(defaultSeconds)
+                    hint.stringValue = L("当前视频总时长 {0} · 最后一段保留剩余时长", [Self.formatSplitTime(duration)])
+                default:
+                    valueLabel.isHidden = true; valueField.isHidden = true
+                    hint.stringValue = L("在主视频轨道的 {0} 个片段之间自动放置 {1} 条分割线", [String(clipCount), String(max(0, clipCount - 1))])
+                }
+            }
+            alert.layout()
+            if isText { alert.window.makeFirstResponder(textView) }
         }
         mode.actionBlock = updateControls
         updateControls()
 
-        alert.accessoryView = box
-        alert.addButton(withTitle: L("添加分割线"))
-        alert.addButton(withTitle: L("取消")).keyEquivalent = "\u{1b}"
-        guard alert.runModal() == .alertFirstButtonReturn else { return false }
+        let response = withExtendedLifetime((textDelegate, mergeTarget)) { alert.runModal() }
+        guard response == .alertFirstButtonReturn else { return false }
 
         do {
             let next: Project
+            let actionName: String
             switch mode.indexOfSelectedItem {
             case 0:
+                next = try project.settingSplitMarks(fromText: textView.string, mergeExisting: mergeCheckbox.state == .on)
+                actionName = L("输入多行切点")
+            case 1:
                 let raw = valueField.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
                 guard let parts = Int(raw) else { throw SubtitleError.invalid(L("请输入有效的分段数量（整数）")) }
                 next = try project.settingEvenSplitMarks(parts: parts)
-            case 1:
+                actionName = L("批量添加分割线")
+            case 2:
                 let raw = valueField.stringValue.trimmingCharacters(in: .whitespacesAndNewlines).replacingOccurrences(of: ",", with: ".")
                 guard let seconds = Double(raw), seconds.isFinite, seconds > 0 else {
                     throw SubtitleError.invalid(L("请输入有效的每段时长（秒）"))
                 }
                 next = try project.settingIntervalSplitMarks(intervalMs: Int64((seconds * 1000).rounded()))
+                actionName = L("批量添加分割线")
             default:
                 next = try project.settingClipBoundarySplitMarks()
+                actionName = L("批量添加分割线")
             }
             selectedSplitMark = nil
             timeline.selectedSplitMark = nil
-            commit(next, name: L("批量添加分割线"))
+            commit(next, name: actionName)
             if project == next {
                 statusLabel.stringValue = L("已添加 {0} 条分割线 · 共 {1} 段（⌘Z 撤销）", [String(next.splitPoints.count), String(next.splitSegments.count)])
                 return true
@@ -447,7 +593,8 @@ extension EditorController {
         if !project.hasSplitMarks {
             let alert = NSAlert()
             alert.messageText = L("尚未添加分割线")
-            alert.informativeText = L("可以在时间轴上点击“添加分割线”按钮、双击标尺或按 ⇧⌘B 添加分割线，也可以先批量生成分割线再导出。")
+            alert.informativeText = L("可以在时间轴上点击“添加分割线”按钮、双击标尺或按 ⇧⌘B 添加分割线，也可以输入多行切点时间或按规则批量生成。")
+            alert.addButton(withTitle: L("输入多行切点…"))
             alert.addButton(withTitle: L("批量添加分割线…"))
             let hasMultipleClips = project.clips.count > 1
             if hasMultipleClips {
@@ -456,8 +603,10 @@ extension EditorController {
             alert.addButton(withTitle: L("取消")).keyEquivalent = "\u{1b}"
             let response = alert.runModal()
             if response == .alertFirstButtonReturn {
-                guard presentBatchSplitMarksDialog(), project.hasSplitMarks else { return }
-            } else if hasMultipleClips && response == .alertSecondButtonReturn {
+                guard presentBatchSplitMarksDialog(initialMode: 0), project.hasSplitMarks else { return }
+            } else if response == .alertSecondButtonReturn {
+                guard presentBatchSplitMarksDialog(initialMode: 1), project.hasSplitMarks else { return }
+            } else if hasMultipleClips && response == .alertThirdButtonReturn {
                 do {
                     let next = try project.settingClipBoundarySplitMarks()
                     commit(next, name: L("按片段边界添加分割线"))

@@ -868,6 +868,20 @@ public enum UILocalization {
         "重新编码（精确到帧，保留字幕与特效）": "Re-encode (frame-accurate, burns in subtitles & effects)",
         "直接复制原音视频流，速度极快且体积基本不变；切点对齐附近关键帧，可能存在零点几秒误差。": "Copies original audio/video streams directly for speed and original size; cuts align near keyframes.",
         "按所选格式重新编码，可精确到帧并烧录字幕与特效。": "Re-encodes in the chosen format for frame-accurate cuts and burned-in subtitles/effects.",
-        "快速无损": "Fast Lossless"
+        "快速无损": "Fast Lossless",
+        "第 {0} 行时间格式无效：{1}（支持 HH:MM:SS、MM:SS 或秒数）": "Invalid time on line {0}: {1} (use HH:MM:SS, MM:SS, or seconds)",
+        "请至少输入一个切点时间": "Enter at least one split timestamp",
+        "第 {0} 行切点 {1} 超出视频范围（总时长 {2}）": "Split time {1} on line {0} is outside the video (duration {2})",
+        "分段数量不能超过 500 段": "Cannot exceed 500 segments",
+        "输入多行切点": "Enter Split Times",
+        "输入多行切点…": "Enter Split Times…",
+        "输入多行切点时间": "Enter multi-line split times",
+        "输入多行切点（如 00:04:40）或批量添加分割线": "Enter multi-line split times (e.g. 00:04:40) or batch add split lines",
+        "支持输入多行切点时间，或按等分、固定时长、片段边界批量添加；完成后可拖动微调，或按 ⌘Z 撤销。": "Enter multi-line split times or generate split lines by equal parts, fixed duration, or clip boundaries. Drag to adjust or undo with ⌘Z.",
+        "每行一个切点（支持 HH:MM:SS、MM:SS 或秒数，例如 00:04:40）· 回车换行，⌘↩ 确认": "One split time per line (HH:MM:SS, MM:SS, or seconds, e.g. 00:04:40) · Return for new line, ⌘↩ to apply",
+        "保留现有分割线（合并添加）": "Keep existing split lines (merge)",
+        "视频总时长 {0} · 示例：00:04:40 / 00:09:06 / 00:13:32": "Video duration {0} · Example: 00:04:40 / 00:09:06 / 00:13:32",
+        "已识别 {0} 个切点 → 将导出 {1} 段（总时长 {2}）": "Recognized {0} split points → {1} segments (total {2})",
+        "可以在时间轴上点击“添加分割线”按钮、双击标尺或按 ⇧⌘B 添加分割线，也可以输入多行切点时间或按规则批量生成。": "Click Add Split Line on the timeline, double-click the ruler, or press ⇧⌘B. You can also enter multi-line split times or generate split lines in batch."
     ]
 }

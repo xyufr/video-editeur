@@ -339,6 +339,7 @@ final class EditorController: NSViewController, NSTableViewDataSource, NSTableVi
         timeline.addSplitMark={[weak self] time in self?.addSplitMark(at:time) }
         timeline.removeSplitMark={[weak self] time in self?.removeSplitMark(at:time) }
         timeline.clearSplitMarks={[weak self] in self?.clearAllSplitMarks() }
+        timeline.openTextSplitMarks={[weak self] in self?.showTextSplitMarks() }
         timeline.openBatchSplitMarks={[weak self] in self?.showBatchSplitMarks() }
         timeline.openSplitExport={[weak self] in self?.exportSplitVideos() }
         let clipEdit=ActionButton(L("剪辑 / 特效"),symbol:"scissors",action:{[weak self] in self?.editSelectedVideo()}); clipEdit.identifier=NSUserInterfaceItemIdentifier("clipEdit"); bottom.addSubview(clipEdit)
@@ -364,6 +365,12 @@ final class EditorController: NSViewController, NSTableViewDataSource, NSTableVi
         addSplitMarkButton.toolTip=L("在播放头添加分割线（⇧⌘B）· 拖动标尺上的橙色标记可调整位置")
         addSplitMarkButton.setAccessibilityLabel(L("添加分割线"))
         bottom.addSubview(addSplitMarkButton)
+        let textSplitMarksButton=ActionButton("",action:{[weak self] in self?.showTextSplitMarks()})
+        textSplitMarksButton.identifier=NSUserInterfaceItemIdentifier("textSplitMarks")
+        textSplitMarksButton.image=timelineTextSplitIcon(); textSplitMarksButton.imagePosition = .imageOnly
+        textSplitMarksButton.toolTip=L("输入多行切点（如 00:04:40）或批量添加分割线")
+        textSplitMarksButton.setAccessibilityLabel(L("输入多行切点"))
+        bottom.addSubview(textSplitMarksButton)
         let splitExportButton=ActionButton("",action:{[weak self] in self?.exportSplitVideos()})
         splitExportButton.identifier=NSUserInterfaceItemIdentifier("splitExport")
         splitExportButton.image=timelineSplitExportIcon(); splitExportButton.imagePosition = .imageOnly
@@ -597,7 +604,7 @@ final class EditorController: NSViewController, NSTableViewDataSource, NSTableVi
         if !inspectorPositioned || wasAtTop { inspectorScroll.contentView.scroll(to:NSPoint(x:0,y:max(0,inspector.frame.height-inspectorScroll.contentSize.height))); inspectorPositioned=true }
         bottom.frame=NSRect(x:margin,y:statusH,width:w-20,height:bottomH)
         layoutTitle(in:bottom,top:bottomH)
-        let timelineTools=["newText","deleteTrack","clipEdit","splitVideo","trimVideoLeft","trimVideoRight","endTogether","addSplitMark","splitExport"]
+        let timelineTools=["newText","deleteTrack","clipEdit","splitVideo","trimVideoLeft","trimVideoRight","endTogether","addSplitMark","textSplitMarks","splitExport"]
         for (index,name) in timelineTools.enumerated() {
             let x=116+CGFloat(index)*38+(index >= 2 ? 10 : 0)+(index >= 7 ? 10 : 0)
             bottom.subviews.first{$0.identifier?.rawValue == name}?.frame=NSRect(x:x,y:bottomH-37,width:34,height:30)

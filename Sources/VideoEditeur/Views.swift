@@ -620,6 +620,7 @@ final class TimelineView: NSView {
     var addSplitMark: ((Int64)->Void)?
     var removeSplitMark: ((Int64)->Void)?
     var clearSplitMarks: (()->Void)?
+    var openTextSplitMarks: (()->Void)?
     var openBatchSplitMarks: (()->Void)?
     var openSplitExport: (()->Void)?
     private var splitMarkDrag: (original: Int64, current: Int64, originX: CGFloat, moved: Bool)?
@@ -737,6 +738,8 @@ final class TimelineView: NSView {
             let remove=NSMenuItem(title:L("删除此分割线"),action:#selector(splitMarkMenuAction(_:)),keyEquivalent:"")
             remove.target=self; remove.tag=1; remove.representedObject=NSNumber(value:mark); menu.addItem(remove)
             menu.addItem(.separator())
+            let textInput=NSMenuItem(title:L("输入多行切点…"),action:#selector(splitMarkMenuAction(_:)),keyEquivalent:"")
+            textInput.target=self; textInput.tag=6; menu.addItem(textInput)
             let batch=NSMenuItem(title:L("批量添加分割线…"),action:#selector(splitMarkMenuAction(_:)),keyEquivalent:"")
             batch.target=self; batch.tag=3; menu.addItem(batch)
             let clear=NSMenuItem(title:L("清除全部分割线"),action:#selector(splitMarkMenuAction(_:)),keyEquivalent:"")
@@ -752,6 +755,8 @@ final class TimelineView: NSView {
             let add=NSMenuItem(title:L("在此处添加分割线"),action:#selector(splitMarkMenuAction(_:)),keyEquivalent:"")
             add.target=self; add.tag=2; add.representedObject=NSNumber(value:time)
             add.isEnabled = time > 0 && time < project.duration; menu.addItem(add)
+            let textInput=NSMenuItem(title:L("输入多行切点…"),action:#selector(splitMarkMenuAction(_:)),keyEquivalent:"")
+            textInput.target=self; textInput.tag=6; menu.addItem(textInput)
             let batch=NSMenuItem(title:L("批量添加分割线…"),action:#selector(splitMarkMenuAction(_:)),keyEquivalent:"")
             batch.target=self; batch.tag=3; menu.addItem(batch)
             if project.hasSplitMarks {
@@ -787,6 +792,7 @@ final class TimelineView: NSView {
         case 3: openBatchSplitMarks?()
         case 4: clearSplitMarks?()
         case 5: openSplitExport?()
+        case 6: openTextSplitMarks?()
         default: break
         }
     }
@@ -1428,6 +1434,23 @@ func timelineSplitExportIcon() -> NSImage {
         arrow.move(to:NSPoint(x:10,y:9.5)); arrow.line(to:NSPoint(x:10,y:16))
         arrow.move(to:NSPoint(x:7,y:13.2)); arrow.line(to:NSPoint(x:10,y:16.2)); arrow.line(to:NSPoint(x:13,y:13.2))
         arrow.stroke()
+        return true
+    }
+    image.isTemplate=true; return image
+}
+
+/// Three timestamp lines next to a dashed split line, representing multi-line split point input.
+func timelineTextSplitIcon() -> NSImage {
+    let image=NSImage(size:NSSize(width:20,height:18),flipped:false) { _ in
+        NSColor.labelColor.setStroke()
+        let line=NSBezierPath(); line.lineWidth=1.5
+        line.setLineDash([2.5,2],count:2,phase:0)
+        line.move(to:NSPoint(x:4.5,y:2.5)); line.line(to:NSPoint(x:4.5,y:15.5)); line.stroke()
+        let rows=NSBezierPath(); rows.lineWidth=1.5; rows.lineCapStyle = .round
+        for y in [13.5,9.0,4.5] as [CGFloat] {
+            rows.move(to:NSPoint(x:8.5,y:y)); rows.line(to:NSPoint(x:17,y:y))
+        }
+        rows.stroke()
         return true
     }
     image.isTemplate=true; return image

@@ -27,6 +27,95 @@ public struct PassthroughSlice: Equatable {
     }
 }
 
+/// Parses single or multi-line split timestamps (`HH:MM:SS`, `MM:SS`, optional `.mmm`/`,mmm`, or seconds).
+public enum SplitTimeParser {
+    /// Formats a split timestamp cleanly as `HH:MM:SS` (or `HH:MM:SS.mmm` when milliseconds are non-zero).
+    public static func format(_ ms: Int64) -> String {
+        let clamped = max(0, ms)
+        let h = clamped / 3_600_000
+        let m = (clamped / 60_000) % 60
+        let s = (clamped / 1000) % 60
+        let frac = clamped % 1000
+        if frac == 0 {
+            return String(format: "%02lld:%02lld:%02lld", h, m, s)
+        }
+        return String(format: "%02lld:%02lld:%02lld.%03lld", h, m, s, frac)
+    }
+
+    /// Parses one timestamp token into integer milliseconds.
+    /// Supports `HH:MM:SS(.mmm)`, `MM:SS(.mmm)`, and plain seconds (e.g. `280` or `280.5`).
+    public static func parseTimestamp(_ raw: String) -> Int64? {
+        let normalized = raw
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+            .replacingOccurrences(of: "：", with: ":")
+            .replacingOccurrences(of: "，", with: ".")
+            .replacingOccurrences(of: ",", with: ".")
+            .replacingOccurrences(of: "。", with: ".")
+        guard !normalized.isEmpty else { return nil }
+
+        func parseSecondsAndMillis(_ token: String) -> (Int64, Int64)? {
+            let dotParts = token.split(separator: ".", omittingEmptySubsequences: false)
+            guard dotParts.count == 1 || dotParts.count == 2 else { return nil }
+            guard !dotParts[0].isEmpty, dotParts[0].allSatisfy(\.isASCII), let whole = Int64(dotParts[0]), whole >= 0 else { return nil }
+            var millis: Int64 = 0
+            if dotParts.count == 2 {
+                let frac = String(dotParts[1])
+                guard !frac.isEmpty, frac.allSatisfy({ $0.isASCII && $0.isNumber }) else { return nil }
+                let padded = frac.count >= 3 ? String(frac.prefix(3)) : frac + String(repeating: "0", count: 3 - frac.count)
+                guard let m = Int64(padded) else { return nil }
+                millis = m
+            }
+            return (whole, millis)
+        }
+
+        let parts = normalized.split(separator: ":", omittingEmptySubsequences: false)
+        switch parts.count {
+        case 1:
+            var token = String(parts[0])
+            if token.hasSuffix("s") || token.hasSuffix("S") { token.removeLast() }
+            guard let (sec, ms) = parseSecondsAndMillis(token), sec < 360_000_000 else { return nil }
+            return sec * 1000 + ms
+        case 2:
+            guard !parts[0].isEmpty, parts[0].allSatisfy({ $0.isASCII && $0.isNumber }),
+                  let m = Int64(parts[0]), m >= 0, m < 6_000_000,
+                  let (s, ms) = parseSecondsAndMillis(String(parts[1])), s < 60 else { return nil }
+            return (m * 60 + s) * 1000 + ms
+        case 3:
+            guard !parts[0].isEmpty, parts[0].allSatisfy({ $0.isASCII && $0.isNumber }),
+                  !parts[1].isEmpty, parts[1].allSatisfy({ $0.isASCII && $0.isNumber }),
+                  let h = Int64(parts[0]), h >= 0, h < 100_000,
+                  let m = Int64(parts[1]), m >= 0, m < 60,
+                  let (s, ms) = parseSecondsAndMillis(String(parts[2])), s < 60 else { return nil }
+            return (h * 3600 + m * 60 + s) * 1000 + ms
+        default:
+            return nil
+        }
+    }
+
+    /// Parses multi-line text into `(lineNumber, timestampMs)` pairs.
+    /// Blank lines are ignored; optional trailing labels after whitespace (e.g. `00:04:40 Chapter 1`) are allowed.
+    public static func parseLines(_ text: String) throws -> [(line: Int, time: Int64)] {
+        let normalized = text
+            .replacingOccurrences(of: "\u{FEFF}", with: "")
+            .replacingOccurrences(of: "\r\n", with: "\n")
+            .replacingOccurrences(of: "\r", with: "\n")
+        var result: [(line: Int, time: Int64)] = []
+        for (index, rawLine) in normalized.components(separatedBy: "\n").enumerated() {
+            let trimmed = rawLine.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !trimmed.isEmpty else { continue }
+            let token = trimmed.split(whereSeparator: { $0.isWhitespace }).first.map(String.init) ?? trimmed
+            guard let ms = parseTimestamp(token) else {
+                throw SubtitleError.invalid(L("第 {0} 行时间格式无效：{1}（支持 HH:MM:SS、MM:SS 或秒数）", [String(index + 1), trimmed]))
+            }
+            result.append((index + 1, ms))
+        }
+        guard !result.isEmpty else {
+            throw SubtitleError.invalid(L("请至少输入一个切点时间"))
+        }
+        return result
+    }
+}
+
 public enum SplitExportNaming {
     /// Clean filename stem; falls back to `"Video"` if empty.
     public static func sanitizedPrefix(_ raw: String, fallback: String = "Video") -> String {
@@ -145,6 +234,36 @@ extension Project {
     public func clearingSplitMarks() -> Project {
         var next = self
         next.splitMarks = nil
+        return next
+    }
+
+    /// Replaces (or merges with) split marks parsed from multi-line text such as:
+    /// ```
+    /// 00:04:40
+    /// 00:09:06
+    /// 00:13:32
+    /// ```
+    public func settingSplitMarks(fromText text: String, mergeExisting: Bool = false) throws -> Project {
+        guard duration > 1 else { throw SubtitleError.invalid(L("视频时长太短，无法添加分割线")) }
+        let entries = try SplitTimeParser.parseLines(text)
+        var parsed: [Int64] = []
+        for entry in entries {
+            guard entry.time > 0, entry.time < duration else {
+                throw SubtitleError.invalid(L("第 {0} 行切点 {1} 超出视频范围（总时长 {2}）", [
+                    String(entry.line),
+                    SplitTimeParser.format(entry.time),
+                    SplitTimeParser.format(duration)
+                ]))
+            }
+            parsed.append(entry.time)
+        }
+        let combined = Array(Set(mergeExisting ? (splitPoints + parsed) : parsed)).sorted()
+        guard combined.count <= 500 else {
+            throw SubtitleError.invalid(L("分段数量不能超过 500 段"))
+        }
+        var next = self
+        next.splitMarks = combined
+        try next.validate()
         return next
     }
 

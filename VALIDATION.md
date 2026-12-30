@@ -1024,3 +1024,14 @@ Release 构建通过，65/65 核心检查通过；包含译文占位符一致性
   - `./scripts/build-app.sh` 构建并 ad-hoc 签名 `dist/VideoEditeur.app` 通过。
   - 使用 10 秒 1280×720 24fps H.264/AAC（GOP=48，3.58 MB）测试视频运行 `--smoke-split-export` 通过：中点（5.0s，位于关键帧之间）无损分割输出 `fast-01.mp4`（1.7 MB，5.000s）和 `fast-02.mp4`（2.0 MB，5.000s），总计 3.92 MB（接近原片，而同期重编码 3 段总计 4.66 MB），`ffprobe` 核对编解码器与时长正常。
 - 限制：未测试非 MP4 封装（如 ProRes/PCM `.mov`）的直通回退提示，也未在正在运行的桌面窗口中手动点选弹窗验证；未关闭用户已打开的旧进程，请退出后重新打开 `dist/VideoEditeur.app` 使用新版。
+
+## 2026-12-30 · 支持输入多行切点时间（如 00:04:40 / 00:09:06 / 00:13:32）
+
+- 解析与校验（`Sources/SubtitleCore/SplitExport.swift`）：新增 `SplitTimeParser` 与 `Project.settingSplitMarks(fromText:mergeExisting:)`，支持 `HH:MM:SS`、`MM:SS`、小数毫秒（`.` / `,`）、纯秒数、中文全角冒号及行尾备注文本，自动忽略空行并去重排序，对格式错误或超出视频总时长的行返回带行号的明确报错。
+- 界面与交互（`Sources/VideoEditeur/SplitExportEditor.swift`、`Views.swift`、`EditorController.swift`、`main.swift`、`PanelChrome.swift`）：
+  - 在时间轴工具栏新增「输入多行切点」图标按钮，在「视频剪辑」菜单、时间轴标尺/分割线右键菜单及无分割线导出提示弹窗中均提供「输入多行切点…」入口。
+  - 弹窗内置多行等宽文本输入框（已有分割线时自动回填以便直接增删改），实时显示已识别切点数与段数或红字行级错误，支持「保留现有分割线（合并添加）」；输入框内支持普通回车换行、`⌘↩` 确认，以及 `⌘A`/`⌘C`/`⌘V`/`⌘X`/`⌘Z`/`⇧⌘Z` 文本编辑快捷键；提交后接入工程撤销/重做栈（`⌘Z` / `⇧⌘Z`）。
+- 验证：
+  - `./scripts/check.sh` 167 项全部通过（新增多行切点解析、混合格式/行尾备注/合并替换/越界与非法格式拦截测试），新增中英文文案缺失数为 0。
+  - `./scripts/build-app.sh` 构建并 ad-hoc 签名 `dist/VideoEditeur.app` 通过，`--check-startup` 通过。
+- 限制：本次未执行真实桌面弹窗键盘输入的人工视觉巡检，也未自动覆盖桌面副本。

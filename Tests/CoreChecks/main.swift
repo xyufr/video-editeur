@@ -1338,6 +1338,32 @@ do {
         var withCover=base; withCover.cover=VideoCover(time:1000)
         return !withFx.canLosslessSplit && !withSpeed.canLosslessSplit && !withMusic.canLosslessSplit && !withMute.canLosslessSplit && !withCover.canLosslessSplit
     }
+    check("Multi-line split time parser handles HH:MM:SS, MM:SS, decimals, labels, merge, and rejects bad/out-of-range lines") {
+        let base=try Project().replacingClips([VideoClip(path:"/long.mp4",duration:1_200_000)]) // 20:00
+        let sample="""
+        00:04:40
+        00:09:06
+        00:13:32
+        """
+        let applied=try base.settingSplitMarks(fromText:sample)
+        guard applied.splitPoints == [280_000,546_000,812_000], applied.splitSegments.count == 4 else { return false }
+        // Mixed formats: MM:SS, fractional seconds, full-width colon, trailing chapter label, blank lines, duplicates.
+        let mixed="\r\n  4:40.5 第一段\n00：09：06,25  Part 2\n\n812\n00:04:40.500\n"
+        let parsedMixed=try base.settingSplitMarks(fromText:mixed)
+        guard parsedMixed.splitPoints == [280_500,546_250,812_000] else { return false }
+        // Merge with existing marks keeps old marks and adds new ones sorted.
+        let merged=try applied.settingSplitMarks(fromText:"00:01:00\n00:15:00",mergeExisting:true)
+        guard merged.splitPoints == [60_000,280_000,546_000,812_000,900_000] else { return false }
+        // Format round-trip.
+        guard SplitTimeParser.format(280_000) == "00:04:40", SplitTimeParser.format(280_500) == "00:04:40.500" else { return false }
+        // Reject empty, malformed, zero, >= duration, or invalid minutes/seconds.
+        return rejects { _ = try base.settingSplitMarks(fromText:"   \n  ") }
+            && rejects { _ = try base.settingSplitMarks(fromText:"00:04:40\nnot-a-time") }
+            && rejects { _ = try base.settingSplitMarks(fromText:"00:00:00") }
+            && rejects { _ = try base.settingSplitMarks(fromText:"00:20:00") }
+            && rejects { _ = try base.settingSplitMarks(fromText:"00:65:00") }
+            && rejects { _ = try base.settingSplitMarks(fromText:"00:04:60") }
+    }
 }
 print("\(passed) passed, \(failures) failed")
 exit(failures == 0 ? 0:1)

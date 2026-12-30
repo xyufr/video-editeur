@@ -35,6 +35,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         item(clips,L("删除素材片段"),#selector(EditorController.deleteSelectedVideo),"",editor)
         clips.addItem(.separator())
         item(clips,L("在播放头添加分割线"),#selector(EditorController.addSplitMarkAtPlayhead),"b",editor,shift:true)
+        item(clips,L("输入多行切点…"),#selector(EditorController.showTextSplitMarks),"",editor)
         item(clips,L("批量添加分割线…"),#selector(EditorController.showBatchSplitMarks),"",editor)
         item(clips,L("上一个分割线"),#selector(EditorController.jumpToPreviousSplitMark),"[",editor)
         item(clips,L("下一个分割线"),#selector(EditorController.jumpToNextSplitMark),"]",editor)
