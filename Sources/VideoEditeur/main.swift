@@ -6,6 +6,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     var window: NSWindow!
     var pendingURL: URL?
     let editor=EditorController()
+    private(set) lazy var updater=UpdateController(editor:editor)
     func applicationDidFinishLaunching(_ notification: Notification) {
         Theme.apply()
         window=NSWindow(contentRect:NSRect(x:0,y:0,width:1440,height:900),styleMask:[.titled,.closable,.miniaturizable,.resizable],backing:.buffered,defer:false)
@@ -14,7 +15,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         let main=NSMenu()
         func menu(_ title: String) -> NSMenu { let item=NSMenuItem(); item.title=title; let submenu=NSMenu(title:title); item.submenu=submenu; main.addItem(item); return submenu }
         func item(_ menu: NSMenu,_ title: String,_ action: Selector,_ key: String,_ target: AnyObject?,shift: Bool=false) { let i=NSMenuItem(title:title,action:action,keyEquivalent:key); i.target=target; if shift { i.keyEquivalentModifierMask=[.command,.shift] }; menu.addItem(i) }
-        let app=menu(L("视频工坊")); item(app,L("设置…"),#selector(EditorController.showSettings),",",editor); item(app,L("AI 账户…"),#selector(EditorController.showAccounts),"",editor); app.addItem(.separator()); item(app,L("退出视频工坊"),#selector(NSApplication.terminate(_:)),"q",NSApp)
+        let app=menu(L("视频工坊")); item(app,L("检查更新…"),#selector(UpdateController.checkNow),"",updater); item(app,L("自动检查更新"),#selector(UpdateController.toggleAutomatic(_:)),"",updater); app.items.last?.state=UpdateController.isAutomatic ? .on : .off; app.addItem(.separator()); item(app,L("设置…"),#selector(EditorController.showSettings),",",editor); item(app,L("AI 账户…"),#selector(EditorController.showAccounts),"",editor); app.addItem(.separator()); item(app,L("退出视频工坊"),#selector(NSApplication.terminate(_:)),"q",NSApp)
         let languageItem=NSMenuItem(title:L("界面语言"),action:nil,keyEquivalent:"")
         let languageMenu=NSMenu(title:L("界面语言")); languageItem.submenu=languageMenu; app.addItem(languageItem)
         for (title,code) in [("中文","zh"),("English","en")] {
@@ -72,6 +73,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         NSApp.mainMenu=main; NSApp.activate(ignoringOtherApps:true)
         if AgentBridge.isEnabled { do { try editor.startAgentBridge() } catch { editor.statusLabel.stringValue=error.localizedDescription } }
         if let url=pendingURL { DispatchQueue.main.async { self.editor.openProject(url) }; pendingURL=nil }
+        // After the first screen is up, so a slow connection never delays launching.
+        DispatchQueue.main.asyncAfter(deadline:.now()+2) { self.updater.checkAutomatically() }
+    }
+    func applicationDidBecomeActive(_ notification: Notification) {
+        if let window,window.isVisible,NSApp.mainMenu != nil { updater.checkAutomatically() }
     }
     @objc func changeColorTheme(_ sender: NSMenuItem) {
         guard let id=sender.representedObject as? String else { return }
@@ -97,7 +103,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
             let alert=NSAlert(); alert.messageText=L("任务正在进行"); alert.informativeText=L("退出会取消当前任务，已完成字幕仍会保存。"); alert.addButton(withTitle:L("取消任务并退出")); alert.addButton(withTitle:L("继续工作"))
             if alert.runModal() != .alertFirstButtonReturn { return .terminateCancel }
         }
-        guard editor.confirmSaveBeforeClosing() else { return .terminateCancel }
+        guard editor.confirmSaveBeforeClosing(),updater.installPending() else { return .terminateCancel }
         editor.generation?.cancel(); editor.exporter?.cancel(); editor.splitExporter?.cancel(); editor.stopAgentBridge()
         editor.autosave?.cancel()
         editor.persistNow(); return .terminateNow
@@ -107,6 +113,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
 // CLI smoke-test hooks exercise the same renderer, exporter and generation pipeline as the app.
 if CommandLine.arguments.count == 2,CommandLine.arguments[1] == "--mcp" {
     MCPStdioServer.run()
+} else if CommandLine.arguments.count >= 2,CommandLine.arguments[1] == "--smoke-update" {
+    do { try runUpdateSmoke(feed:CommandLine.arguments.count > 2 ? URL(fileURLWithPath:CommandLine.arguments[2]) : nil); exit(0) } catch { fputs("\(error.localizedDescription)\n",stderr); exit(1) }
 } else if CommandLine.arguments.contains("--check-ai-tools") {
     _=NSApplication.shared
     let rest=Array(CommandLine.arguments.drop { $0 != "--check-ai-tools" }.dropFirst())

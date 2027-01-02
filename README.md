@@ -26,6 +26,16 @@ After downloading `VideoEditeur.app.zip` from a GitHub release and unzipping it,
 
 Since macOS 15, right-click › Open no longer bypasses this check. It is needed once per Mac, and may be needed again after updating to a new version.
 
+### Automatic updates
+
+The app checks GitHub for a new release at most once a day, at launch or when you return to it. When there is one, choose **Update and Reopen**, **Later** or **Skip This Version**. Updating downloads the package, checks it, asks about unsaved changes, then replaces the app where it is and reopens it with the saved project you had open. If you are typing, playing or running a task, only the status bar mentions the new version.
+
+- **App menu → Check for Updates…** checks at any time, including for a skipped version. **Check for Updates Automatically** turns the daily check off.
+- The package must come from this repository's releases over HTTPS, match the SHA-256 published by GitHub, carry the announced version and have an intact code signature; otherwise nothing is replaced. The app is ad-hoc signed, so this relies on GitHub and does not prove who built it.
+- Only the version request and the download are sent; no project, media or account data.
+- The app must be in a folder you can write to. A downloaded copy opened straight from Downloads may have to be moved to Applications first. macOS may ask again for folder permissions after an update.
+- Version 1.0 and earlier have no updater: install the first version that has it by hand.
+
 To rebuild, use macOS 13+ and Swift 5.10+ with Command Line Tools installed:
 
 ```sh
@@ -386,6 +396,10 @@ Projects reference media without copying it. Share the source files alongside a 
 # Zip it for sharing (keeps permissions and signature; checks the unzipped copy)
 # Not notarized: on another Mac, after the first blocked launch use System Settings › Privacy & Security › Open Anyway
 ./scripts/package-zip.sh
+# Publish VERSION as a GitHub release, which installed copies offer as an update (raise VERSION, commit and push first)
+./scripts/release.sh
+# Update the app bundle this runs from, without dialogs, and reopen it: run it from a throwaway copy
+/tmp/copy/VideoEditeur.app/Contents/MacOS/VideoEditeur --smoke-update
 # Rendering/encoding in a normal macOS session; use a valid local video
 dist/VideoEditeur.app/Contents/MacOS/VideoEditeur --smoke-export input.mp4 /tmp/output.mp4
 # Split lines (add/move/nudge/delete + undo/redo), re-encode batch MP4+SRT export, and fast lossless passthrough split

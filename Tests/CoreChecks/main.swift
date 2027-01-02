@@ -1365,5 +1365,32 @@ do {
             && rejects { _ = try base.settingSplitMarks(fromText:"00:04:60") }
     }
 }
+check("Update versions compare by number, not text") {
+    let order=["0.9","v1.0","1.0.1","1.2","1.10.0","2"].compactMap(AppVersion.init)
+    return order.count == 6 && order == order.sorted() && AppVersion("v1.0") == AppVersion("1.0.0")
+        && ["","v","1..2","1.0-beta","1.-2","1.2.3.4.5"].allSatisfy { AppVersion($0) == nil }
+}
+check("Update release needs a trusted address, package and checksum") {
+    func answer(url: String="https://github.com/xyufr/video-editeur/releases/download/v1.2/VideoEditeur.app.zip",name: String="VideoEditeur.app.zip",digest: String="\"sha256:\(String(repeating:"aB",count:32))\"") -> Data {
+        Data("{\"tag_name\":\"v1.2\",\"body\":null,\"assets\":[{\"name\":\"\(name)\",\"size\":9,\"digest\":\(digest),\"browser_download_url\":\"\(url)\"}]}".utf8)
+    }
+    func fails(_ data: Data,_ expected: AppUpdateError) -> Bool { do { _=try AppRelease.parse(data); return false } catch { return error as? AppUpdateError == expected } }
+    let release=try AppRelease.parse(answer())
+    return release.version == AppVersion("1.2") && release.sha256 == String(repeating:"ab",count:32) && release.notes.isEmpty
+        && fails(answer(url:"http://github.com/xyufr/video-editeur/releases/download/v1.2/VideoEditeur.app.zip"),.untrustedAddress)
+        && fails(answer(url:"https://github.com.example.org/xyufr/video-editeur/releases/download/a.zip"),.untrustedAddress)
+        && fails(answer(url:"https://github.com/other/repo/releases/download/v1.2/VideoEditeur.app.zip"),.untrustedAddress)
+        && fails(answer(url:"file:///tmp/VideoEditeur.app.zip"),.untrustedAddress)
+        && fails(answer(name:"Source.zip"),.missingPackage)
+        && fails(answer(digest:"null"),.missingChecksum) && fails(answer(digest:"\"sha256:12\""),.missingChecksum)
+        && fails(Data("{\"message\":\"Not Found\"}".utf8),.unreadableRelease)
+}
+check("Automatic update checks run daily and respect a skipped version") {
+    let now=Date(timeIntervalSince1970:1_000_000), v=AppVersion("1.2")!, old=AppVersion("1.1")!
+    return AppUpdatePolicy.isDue(lastCheck:nil,now:now) && !AppUpdatePolicy.isDue(lastCheck:now-3600,now:now)
+        && AppUpdatePolicy.isDue(lastCheck:now-86_400,now:now) && AppUpdatePolicy.isDue(lastCheck:now+3600,now:now)
+        && AppUpdatePolicy.offers(v,current:old,skipped:nil) && !AppUpdatePolicy.offers(v,current:old,skipped:"1.2.0")
+        && AppUpdatePolicy.offers(v,current:old,skipped:"1.1.5") && !AppUpdatePolicy.offers(v,current:v,skipped:nil) && !AppUpdatePolicy.offers(old,current:v,skipped:nil)
+}
 print("\(passed) passed, \(failures) failed")
 exit(failures == 0 ? 0:1)
